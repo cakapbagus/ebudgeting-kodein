@@ -93,23 +93,9 @@ describe('Registrasi Manual, Google SSO, Approval Admin & Username Opsional', ()
     expect(editRoles.status).toBe(200);
     expect((await editRoles.json()).roles).toEqual(['staff']);
 
-    const loginBeforeDelete = await app.request('/api/app/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ identifier: 'calonguru', password: 'PasswordAman2027!' }),
-    });
-    expect(loginBeforeDelete.status).toBe(200);
     const remove = await app.request(userPath, { method: 'DELETE', headers: adminHeaders });
-    expect(remove.status).toBe(200);
-    expect((await remove.json()).revoked_sessions).toBe(1);
-    expect(store.listUsers().some((user) => user.id === regData.user.id)).toBe(false);
-
-    const reactivate = await app.request(userPath, {
-      method: 'PATCH',
-      headers: adminHeaders,
-      body: JSON.stringify({ status: 'active' }),
-    });
-    expect(reactivate.status).toBe(404);
+    expect(remove.status).toBe(404);
+    expect(store.listUsers().find((user) => user.id === regData.user.id)?.status).toBe('active');
   });
 
   it('registrasi Google SSO -> langsung tautkan Gmail -> pending -> approve -> masuk Google SSO', async () => {

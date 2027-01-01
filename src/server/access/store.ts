@@ -1331,34 +1331,6 @@ export class AccessStore {
       .map((user) => this.toSafeUser(user));
   }
 
-  archiveUser(actor: ActorContext, userId: string, meta?: RequestMeta) {
-    if (userId === actor.user.id) {
-      return { message: 'Anda tidak dapat menghapus akun sendiri.', status: 409 } as const;
-    }
-    const user = this.users.get(userId);
-    if (!user || user.status === 'archived') {
-      return { message: 'Pengguna tidak ditemukan.', status: 404 } as const;
-    }
-
-    const previousStatus = user.status;
-    user.status = 'archived';
-    this.persistence?.persistUser(user);
-    const revokedSessions = this.revokeSessionsInternal(userId);
-    this.forensicAudit.append({
-      actorId: actor.user.id,
-      actorUsername: actor.user.username ?? actor.user.email,
-      actorRole: actor.activeRole,
-      action: 'user.archive',
-      targetId: userId,
-      outcome: 'success',
-      ip: meta?.ip,
-      userAgent: meta?.userAgent,
-      beforeSummary: { status: previousStatus },
-      afterSummary: { status: user.status, revoked_sessions: revokedSessions },
-    });
-    return { revokedSessions };
-  }
-
   createUser(
     actor: ActorContext,
     input: { email: string; username?: string; displayName?: string; roles: RoleCode[] },

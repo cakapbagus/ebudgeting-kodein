@@ -48,6 +48,7 @@ export function UsersPage() {
   const [tempPasswordBanner, setTempPasswordBanner] = useState<{
     label: string;
     password: string;
+    copyMessage?: string;
   } | null>(null);
 
   const [email, setEmail] = useState('');
@@ -136,11 +137,25 @@ export function UsersPage() {
     const data = await res.json();
     if (res.ok) {
       setTempPasswordBanner({
-        label: `Password sementara baru untuk ${user.username} (${data.revoked_sessions} sesi dicabut):`,
+        label: `Password sementara baru untuk ${user.username ?? user.email} (${data.revoked_sessions} sesi dicabut):`,
         password: data.temp_password,
       });
       await loadUsers();
     }
+  }
+
+  async function copyTempPassword() {
+    if (!tempPasswordBanner) return;
+
+    let copyMessage = 'Password disalin.';
+    try {
+      await navigator.clipboard.writeText(tempPasswordBanner.password);
+    } catch {
+      copyMessage = 'Gagal menyalin. Salin password secara manual.';
+    }
+    setTempPasswordBanner((banner) =>
+      banner?.password === tempPasswordBanner.password ? { ...banner, copyMessage } : banner,
+    );
   }
 
   async function handleRevokeSessions(user: ManagedUser) {
@@ -151,7 +166,7 @@ export function UsersPage() {
     await loadUsers();
   }
 
-  async function saveUserAction(path: string, method: 'POST' | 'PATCH' | 'DELETE', roles?: RoleCode[]) {
+  async function saveUserAction(path: string, method: 'POST' | 'PATCH', roles?: RoleCode[]) {
     setSavingUser(true);
     setError('');
     try {
@@ -268,11 +283,20 @@ export function UsersPage() {
       {tempPasswordBanner && (
         <div className="rounded-xl bg-amber-50 border border-amber-300 p-4 space-y-1">
           <div className="text-sm font-medium text-amber-900">{tempPasswordBanner.label}</div>
-          <code className="inline-block bg-white px-3 py-1.5 rounded border border-amber-200 font-mono text-sm font-bold">
-            {tempPasswordBanner.password}
-          </code>
-          <div className="text-xs text-amber-800">
-            Salin sekarang — password ini hanya ditampilkan sekali.
+          <div className="flex flex-wrap items-center gap-2">
+            <code className="bg-white px-3 py-1.5 rounded border border-amber-200 font-mono text-sm font-bold">
+              {tempPasswordBanner.password}
+            </code>
+            <button
+              type="button"
+              onClick={() => void copyTempPassword()}
+              className="rounded border border-amber-300 bg-white px-3 py-1.5 text-sm font-medium text-amber-900 hover:bg-amber-100"
+            >
+              Salin
+            </button>
+          </div>
+          <div role="status" className="text-xs text-amber-800">
+            {tempPasswordBanner.copyMessage ?? 'Salin sekarang — password ini hanya ditampilkan sekali.'}
           </div>
         </div>
       )}
@@ -410,22 +434,6 @@ export function UsersPage() {
                         className="text-xs px-2.5 py-1 rounded border border-red-200 text-red-700 hover:bg-red-50"
                       >
                         Cabut Sesi
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingUser}
-                        onClick={() => {
-                          if (
-                            window.confirm(
-                              `Hapus akun ${u.email}? Akses akun akan dicabut dan riwayatnya tetap tersimpan.`,
-                            )
-                          ) {
-                            void saveUserAction(u.id, 'DELETE');
-                          }
-                        }}
-                        className="rounded border border-red-200 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50"
-                      >
-                        Hapus
                       </button>
                     </div>
                     {editingUserId === u.id && (

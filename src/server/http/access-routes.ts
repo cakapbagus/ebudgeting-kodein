@@ -673,24 +673,6 @@ export function createAccessRoutes(
     });
   });
 
-  router.delete('/pengguna/:id', requirePermission(store, 'identity.manage'), (c) => {
-    const result = store.archiveUser(c.get('actor'), c.req.param('id') ?? '', {
-      ip: extractClientIp(c.req.raw.headers),
-      userAgent: c.req.header('user-agent') ?? 'unknown',
-    });
-    if ('message' in result) {
-      return c.json(
-        {
-          code: result.status === 404 ? 'NOT_FOUND' : 'CONFLICT',
-          message: result.message,
-          request_id: c.res.headers.get('X-Request-Id') ?? '',
-        },
-        result.status,
-      );
-    }
-    return c.json({ revoked_sessions: result.revokedSessions });
-  });
-
   router.post(
     '/pengguna/:id/reset-password',
     requirePermission(store, 'identity.manage'),
