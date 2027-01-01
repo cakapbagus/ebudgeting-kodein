@@ -100,6 +100,7 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
+          signal: AbortSignal.timeout(15_000),
           body: JSON.stringify({ access_token: accessToken }),
         });
         const data = await res.json();
