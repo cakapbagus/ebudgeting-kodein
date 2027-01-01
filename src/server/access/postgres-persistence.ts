@@ -122,12 +122,11 @@ export class PostgresAccessPersistence {
       store.superadminMfa.recoveryCodeHashes = mfaRows[0].recoveryCodeHashes ?? [];
     }
 
-    this.hydrationStage = 'read_profiles_and_user_roles';
-    // 2. Load profiles + active user_roles
-    const [profileRows, userRoleRows] = await Promise.all([
-      this.db.select().from(profiles),
-      this.db.select().from(userRoles).where(isNull(userRoles.revokedAt)),
-    ]);
+    // Supavisor transaction mode requires queries to run without pipelining.
+    this.hydrationStage = 'read_profiles';
+    const profileRows = await this.db.select().from(profiles);
+    this.hydrationStage = 'read_active_user_roles';
+    const userRoleRows = await this.db.select().from(userRoles).where(isNull(userRoles.revokedAt));
 
     const rolesByUser = new Map<string, AllRoleCode[]>();
     for (const ur of userRoleRows) {
