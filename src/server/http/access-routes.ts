@@ -1,21 +1,21 @@
-import { PERMISSIONS, ROLES, SUPERADMIN_ROLE } from '@shared/permissions';
 import { Hono } from 'hono';
 import { deleteCookie, setCookie } from 'hono/cookie';
 import { z } from 'zod';
-import { MIN_PASSWORD_LENGTH } from '../access/crypto';
+import { PERMISSIONS, ROLES, SUPERADMIN_ROLE } from '../../shared/permissions.js';
+import { MIN_PASSWORD_LENGTH } from '../access/crypto.js';
 import {
   type AppEnv,
   extractSessionToken,
   requireAuth,
   requirePermission,
   SESSION_COOKIE_NAME,
-} from '../access/middleware';
+} from '../access/middleware.js';
 import {
   FailureRateLimiter,
   extractClientIp,
   hasTriggeredHoneypot,
-} from '../access/security';
-import { type AccessStore, SUPERADMIN_USER_ID } from '../access/store';
+} from '../access/security.js';
+import { type AccessStore, SUPERADMIN_USER_ID } from '../access/store.js';
 
 const loginSchema = z.object({
   identifier: z.string().trim().min(1),

@@ -1,12 +1,12 @@
 import type { HealthResponse } from '@shared/health';
 import { Hono } from 'hono';
-import { FailureRateLimiter } from './access/security';
-import { AccessStore } from './access/store';
-import { createAccessRoutes } from './http/access-routes';
-import { createInternalRoutes } from './http/internal-routes';
-import { createV1Routes } from './http/v1-routes';
-import { ApiKeyManager } from './modules/api-keys';
-import { NotificationService } from './modules/notifications';
+import { FailureRateLimiter } from './access/security.js';
+import { AccessStore } from './access/store.js';
+import { createAccessRoutes } from './http/access-routes.js';
+import { createInternalRoutes } from './http/internal-routes.js';
+import { createV1Routes } from './http/v1-routes.js';
+import { ApiKeyManager } from './modules/api-keys.js';
+import { NotificationService } from './modules/notifications.js';
 
 function resolveEnvironment(): HealthResponse['environment'] {
   const raw = process.env.APP_ENV ?? process.env.VERCEL_ENV ?? 'development';

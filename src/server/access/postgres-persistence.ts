@@ -2,9 +2,9 @@ import {
   type AllRoleCode,
   MFA_REQUIRED_ROLES,
   type RoleCode,
-} from '@shared/permissions';
+} from '../../shared/permissions.js';
 import { and, asc, eq, gt, isNull } from 'drizzle-orm';
-import { createDb } from '../db/client';
+import { createDb } from '../db/client.js';
 import {
   auditLogs,
   profiles,
@@ -12,7 +12,7 @@ import {
   sessions,
   superadminMfa,
   userRoles,
-} from '../db/schema';
+} from '../db/schema/index.js';
 import type { ForensicAuditEntry } from './audit';
 import {
   type AccessStore,
@@ -21,7 +21,7 @@ import {
   SUPERADMIN_USER_ID,
   type SuperadminMfaState,
   type UserProfile,
-} from './store';
+} from './store.js';
 
 const STANDARD_ROLES: Array<{ code: RoleCode; name: string }> = [
   { code: 'staff', name: 'Staf' },

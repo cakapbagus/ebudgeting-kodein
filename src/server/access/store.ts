@@ -6,8 +6,8 @@ import {
   type PermissionCode,
   type RoleCode,
   SUPERADMIN_ROLE,
-} from '@shared/permissions';
-import { ForensicAuditTrail } from './audit';
+} from '../../shared/permissions.js';
+import { ForensicAuditTrail } from './audit.js';
 import {
   buildTotpUri,
   decryptSecret,
@@ -20,8 +20,8 @@ import {
   MIN_PASSWORD_LENGTH,
   verifyPassword,
   verifyTotpCode,
-} from './crypto';
-import { PostgresAccessPersistence } from './postgres-persistence';
+} from './crypto.js';
+import { PostgresAccessPersistence } from './postgres-persistence.js';
 
 export const SUPERADMIN_USER_ID = 'env-superadmin';
 
