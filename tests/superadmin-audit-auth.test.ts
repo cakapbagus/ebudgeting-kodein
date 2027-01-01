@@ -132,7 +132,28 @@ describe('Superadmin via ENV, Auth Login/TOTP, User Management & Forensic Audit'
           body: JSON.stringify({ identifier: email, password: account.temp_password }),
         });
         expect(login.status).toBe(200);
-        expect((await login.json()).requires_password_change).toBe(true);
+        const loginData = await login.json();
+        expect(loginData.requires_password_change).toBe(true);
+        expect(loginData.profile.requires_display_name).toBe(true);
+
+        const profileCookie = extractCookie(login);
+        const changePassword = (display_name?: string) =>
+          app.request('/api/app/auth/change-password', {
+            method: 'POST',
+            headers: { Cookie: profileCookie, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ new_password: 'PasswordProfilAman2027!', display_name }),
+          });
+        expect((await changePassword()).status).toBe(400);
+        expect((await changePassword('  ')).status).toBe(400);
+        expect((await changePassword('  Guru Baru  ')).status).toBe(200);
+
+        const sessionRes = await app.request('/api/app/auth/session', {
+          headers: { Cookie: profileCookie },
+        });
+        const sessionData = await sessionRes.json();
+        expect(sessionData.requires_password_change).toBe(false);
+        expect(sessionData.profile.requires_display_name).toBe(false);
+        expect(sessionData.profile.display_name).toBe('Guru Baru');
       }
 
       // 7. User baru login dengan temp_password -> wajib ganti password
@@ -153,12 +174,16 @@ describe('Superadmin via ENV, Auth Login/TOTP, User Management & Forensic Audit'
       const changePassRes = await app.request('/api/app/auth/change-password', {
         method: 'POST',
         headers: { Cookie: userCookie, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          current_password: created.temp_password,
-          new_password: 'PasswordBaruAman2027!',
-        }),
+        body: JSON.stringify({ new_password: 'PasswordBaruAman2027!' }),
       });
       expect(changePassRes.status).toBe(200);
+
+      const regularChangeWithoutCurrent = await app.request('/api/app/auth/change-password', {
+        method: 'POST',
+        headers: { Cookie: userCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ new_password: 'PasswordLainAman2027!' }),
+      });
+      expect(regularChangeWithoutCurrent.status).toBe(400);
 
       // 8. Superadmin reset password user -> sesi user dicabut otomatis
       const resetRes = await app.request(`/api/app/pengguna/${created.user.id}/reset-password`, {

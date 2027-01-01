@@ -1221,8 +1221,9 @@ export class AccessStore {
 
   changeOwnPassword(
     actor: ActorContext,
-    currentPassword: string,
+    currentPassword: string | undefined,
     newPassword: string,
+    displayName: string | undefined,
     meta?: RequestMeta,
   ): { ok: true } | { error: string } {
     if (actor.user.id === SUPERADMIN_USER_ID) {
@@ -1231,7 +1232,12 @@ export class AccessStore {
     if (newPassword.length < MIN_PASSWORD_LENGTH) {
       return { error: `Password baru minimal ${MIN_PASSWORD_LENGTH} karakter.` };
     }
-    if (!actor.user.passwordHash || !verifyPassword(currentPassword, actor.user.passwordHash)) {
+    const passwordHash = actor.user.passwordHash;
+    const validCurrentPassword =
+      currentPassword === undefined
+        ? actor.user.mustChangePassword
+        : passwordHash && verifyPassword(currentPassword, passwordHash);
+    if (!passwordHash || !validCurrentPassword) {
       this.forensicAudit.append({
         actorId: actor.user.id,
         actorUsername: actor.user.username,
@@ -1245,7 +1251,15 @@ export class AccessStore {
       return { error: 'Password saat ini tidak cocok.' };
     }
 
+    const needsDisplayName = actor.user.mustChangePassword && !actor.user.displayName.trim();
+    if (needsDisplayName && !displayName) {
+      return { error: 'Isi nama tampilan untuk melanjutkan.' };
+    }
+
     actor.user.passwordHash = hashPassword(newPassword);
+    if (needsDisplayName && displayName) {
+      actor.user.displayName = displayName;
+    }
     actor.user.mustChangePassword = false;
     this.persistence?.persistUser(actor.user);
     // Cabut sesi lain milik user ini
@@ -1298,7 +1312,8 @@ export class AccessStore {
       id: user.id,
       email: user.email,
       username: user.username ?? null,
-      display_name: user.displayName,
+      display_name: user.displayName || user.email.split('@')[0] || user.email,
+      requires_display_name: Boolean(user.mustChangePassword && !user.displayName.trim()),
       status: user.status,
       roles: user.roles,
       google_linked: user.googleLinked,
@@ -1367,7 +1382,7 @@ export class AccessStore {
       id: crypto.randomUUID(),
       email,
       username,
-      displayName: input.displayName?.trim() || email.split('@')[0] || email,
+      displayName: input.displayName?.trim() ?? '',
       status: 'active',
       roles: [...input.roles],
       mfaVerified: false,

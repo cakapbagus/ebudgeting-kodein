@@ -54,8 +54,9 @@ const totpCodeSchema = z.object({
 });
 
 const changePasswordSchema = z.object({
-  current_password: z.string().min(1),
+  current_password: z.string().min(1).optional(),
   new_password: z.string().min(MIN_PASSWORD_LENGTH),
+  display_name: z.string().trim().max(100).optional(),
 });
 
 const createUserSchema = z.object({
@@ -529,6 +530,7 @@ export function createAccessRoutes(
         actor,
         parsed.data.current_password,
         parsed.data.new_password,
+        parsed.data.display_name,
         {
           ip: extractClientIp(c.req.raw.headers),
           userAgent: c.req.header('user-agent') ?? 'unknown',

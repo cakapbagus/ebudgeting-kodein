@@ -10,6 +10,7 @@ export interface SessionInfo {
     email: string;
     username: string | null;
     display_name: string;
+    requires_display_name?: boolean;
     roles: string[];
     google_linked?: boolean;
     totp_enabled: boolean;
@@ -81,8 +82,10 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
   }, [totpSetup?.otpauth_uri]);
 
   // Change password state
-  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [firstLoginDisplayName, setFirstLoginDisplayName] = useState('');
+  const needsDisplayName = session?.profile?.requires_display_name;
 
   // Handle Supabase OAuth callback hash (#access_token=...)
   useEffect(() => {
@@ -333,6 +336,10 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
 
   async function handleChangePassword(e: React.FormEvent) {
     e.preventDefault();
+    if (newPassword !== confirmNewPassword) {
+      setError('Password baru dan konfirmasi harus sama.');
+      return;
+    }
     setError('');
     setLoading(true);
     try {
@@ -341,8 +348,8 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
-          current_password: currentPassword,
           new_password: newPassword,
+          display_name: needsDisplayName ? firstLoginDisplayName.trim() : undefined,
         }),
       });
       const data = await res.json();
@@ -350,8 +357,9 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
         setError(data.message ?? 'Gagal mengganti password.');
         return;
       }
-      setCurrentPassword('');
       setNewPassword('');
+      setConfirmNewPassword('');
+      setFirstLoginDisplayName('');
       await onAuthenticated();
     } catch {
       setError('Gagal terhubung ke server.');
@@ -739,18 +747,26 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
 
         {needsPasswordChange && (
           <form onSubmit={handleChangePassword} className="space-y-4">
-            <div>
-              <label htmlFor="curr-pass" className="block text-sm font-medium text-[#172D36] mb-1">
-                Password Sementara Saat Ini
-              </label>
-              <PasswordInput
-                id="curr-pass"
-                required
-                autoComplete="current-password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-              />
-            </div>
+            {needsDisplayName && (
+              <div>
+                <label
+                  htmlFor="first-login-name"
+                  className="block text-sm font-medium text-[#172D36] mb-1"
+                >
+                  Nama Tampilan
+                </label>
+                <input
+                  id="first-login-name"
+                  type="text"
+                  required
+                  maxLength={100}
+                  autoComplete="name"
+                  value={firstLoginDisplayName}
+                  onChange={(e) => setFirstLoginDisplayName(e.target.value)}
+                  className="w-full rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm"
+                />
+              </div>
+            )}
             <div>
               <label htmlFor="new-pass" className="block text-sm font-medium text-[#172D36] mb-1">
                 Password Baru (min. 8 karakter)
@@ -762,6 +778,18 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
                 autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="confirm-new-pass" className="block text-sm font-medium text-[#172D36] mb-1">
+                Ulangi Password Baru
+              </label>
+              <PasswordInput
+                id="confirm-new-pass"
+                required
+                autoComplete="new-password"
+                value={confirmNewPassword}
+                onChange={(e) => setConfirmNewPassword(e.target.value)}
               />
             </div>
             <button
