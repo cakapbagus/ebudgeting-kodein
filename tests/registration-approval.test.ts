@@ -40,16 +40,17 @@ describe('Registrasi Manual, Google SSO, Approval Admin & Username Opsional', ()
     });
     expect(pendingLogin.status).toBe(403);
 
-    // 3. Admin approve dengan peran staff
+    // 3. Admin menyetujui akun dengan dua peran
     const approveRes = await app.request(`/api/app/pengguna/${regData.user.id}/approve`, {
       method: 'POST',
       headers: {
         Authorization: 'Bearer tok-admin',
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ roles: ['staff'] }),
+      body: JSON.stringify({ roles: ['staff', 'finance'] }),
     });
     expect(approveRes.status).toBe(200);
+    expect((await approveRes.json()).user.roles).toEqual(['staff', 'finance']);
 
     // 4. Login pakai email -> berhasil
     const emailLogin = await app.request('/api/app/auth/login', {
@@ -81,6 +82,34 @@ describe('Registrasi Manual, Google SSO, Approval Admin & Username Opsional', ()
       }),
     });
     expect(usernameLogin.status).toBe(200);
+
+    const userPath = `/api/app/pengguna/${regData.user.id}`;
+    const adminHeaders = { Authorization: 'Bearer tok-admin', 'Content-Type': 'application/json' };
+    const editRoles = await app.request(userPath, {
+      method: 'PATCH',
+      headers: adminHeaders,
+      body: JSON.stringify({ roles: ['staff'] }),
+    });
+    expect(editRoles.status).toBe(200);
+    expect((await editRoles.json()).roles).toEqual(['staff']);
+
+    const loginBeforeDelete = await app.request('/api/app/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'calonguru', password: 'PasswordAman2027!' }),
+    });
+    expect(loginBeforeDelete.status).toBe(200);
+    const remove = await app.request(userPath, { method: 'DELETE', headers: adminHeaders });
+    expect(remove.status).toBe(200);
+    expect((await remove.json()).revoked_sessions).toBe(1);
+    expect(store.listUsers().some((user) => user.id === regData.user.id)).toBe(false);
+
+    const reactivate = await app.request(userPath, {
+      method: 'PATCH',
+      headers: adminHeaders,
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(reactivate.status).toBe(404);
   });
 
   it('registrasi Google SSO -> langsung tautkan Gmail -> pending -> approve -> masuk Google SSO', async () => {

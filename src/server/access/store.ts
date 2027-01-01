@@ -40,7 +40,7 @@ export interface UserProfile {
   email: string;
   username?: string;
   displayName: string;
-  status: 'active' | 'inactive' | 'pending' | 'rejected';
+  status: 'active' | 'inactive' | 'pending' | 'rejected' | 'archived';
   roles: AllRoleCode[];
   mfaVerified: boolean;
   googleLinked: boolean;
@@ -569,6 +569,9 @@ export class AccessStore {
     }
 
     const existing = [...this.users.values()].find((u) => u.email === inv.email);
+    if (existing?.status === 'archived') {
+      return { error: 'Akun tidak aktif.' };
+    }
     const profile: UserProfile = existing ?? {
       id: crypto.randomUUID(),
       email: inv.email,
@@ -893,6 +896,10 @@ export class AccessStore {
       return { pending: true, user: this.toSafeUser(profile) };
     }
 
+    if (existing.status === 'archived') {
+      return { error: 'Akun tidak aktif.', code: 'ACCOUNT_INACTIVE' };
+    }
+
     // Tautkan Google otomatis jika belum tertaut
     if (!existing.googleLinked) {
       existing.googleLinked = true;
@@ -950,7 +957,7 @@ export class AccessStore {
     meta?: RequestMeta,
   ): { user: ReturnType<AccessStore['toSafeUser']> } | { error: string } {
     const user = this.users.get(userId);
-    if (!user) {
+    if (!user || user.status === 'archived') {
       return { error: 'Pengguna tidak ditemukan.' };
     }
     const before = { status: user.status, roles: [...user.roles] };
@@ -984,7 +991,7 @@ export class AccessStore {
     meta?: RequestMeta,
   ): { user: ReturnType<AccessStore['toSafeUser']> } | { error: string } {
     const user = this.users.get(userId);
-    if (!user) {
+    if (!user || user.status === 'archived') {
       return { error: 'Pengguna tidak ditemukan.' };
     }
     const before = { status: user.status };
@@ -1304,7 +1311,37 @@ export class AccessStore {
   }
 
   listUsers() {
-    return [...this.users.values()].map((u) => this.toSafeUser(u));
+    return [...this.users.values()]
+      .filter((user) => user.status !== 'archived')
+      .map((user) => this.toSafeUser(user));
+  }
+
+  archiveUser(actor: ActorContext, userId: string, meta?: RequestMeta) {
+    if (userId === actor.user.id) {
+      return { message: 'Anda tidak dapat menghapus akun sendiri.', status: 409 } as const;
+    }
+    const user = this.users.get(userId);
+    if (!user || user.status === 'archived') {
+      return { message: 'Pengguna tidak ditemukan.', status: 404 } as const;
+    }
+
+    const previousStatus = user.status;
+    user.status = 'archived';
+    this.persistence?.persistUser(user);
+    const revokedSessions = this.revokeSessionsInternal(userId);
+    this.forensicAudit.append({
+      actorId: actor.user.id,
+      actorUsername: actor.user.username ?? actor.user.email,
+      actorRole: actor.activeRole,
+      action: 'user.archive',
+      targetId: userId,
+      outcome: 'success',
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+      beforeSummary: { status: previousStatus },
+      afterSummary: { status: user.status, revoked_sessions: revokedSessions },
+    });
+    return { revokedSessions };
   }
 
   createUser(
@@ -1365,7 +1402,7 @@ export class AccessStore {
     meta?: RequestMeta,
   ): { user: ReturnType<AccessStore['toSafeUser']>; revokedSessions: number } | { error: string } {
     const user = this.users.get(userId);
-    if (!user) {
+    if (!user || user.status === 'archived') {
       return { error: 'Pengguna tidak ditemukan.' };
     }
     const before = {
@@ -1420,7 +1457,7 @@ export class AccessStore {
     meta?: RequestMeta,
   ): { tempPassword: string; revokedSessions: number } | { error: string } {
     const user = this.users.get(userId);
-    if (!user) {
+    if (!user || user.status === 'archived') {
       return { error: 'Pengguna tidak ditemukan.' };
     }
     const tempPassword = generateTempPassword(14);

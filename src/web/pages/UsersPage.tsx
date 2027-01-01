@@ -14,10 +14,36 @@ interface ManagedUser {
   active_sessions: number;
 }
 
+function RoleChoices({ user, defaultRoles }: { user: ManagedUser; defaultRoles: RoleCode[] }) {
+  return (
+    <fieldset className="min-w-0 space-y-1">
+      <legend className="text-xs font-medium text-[#172D36]">Peran untuk {user.display_name}</legend>
+      <div className="flex flex-wrap gap-2">
+        {ROLES.map((role) => (
+          <label
+            key={role}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#D8E2E7] bg-[#F4F7F8] px-2.5 py-1.5 text-xs"
+          >
+            <input
+              type="checkbox"
+              name="roles"
+              value={role}
+              defaultChecked={defaultRoles.includes(role)}
+            />
+            {role}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
 export function UsersPage() {
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [editingUserId, setEditingUserId] = useState<string>();
+  const [savingUser, setSavingUser] = useState(false);
   const [tempPasswordBanner, setTempPasswordBanner] = useState<{
     label: string;
     password: string;
@@ -124,14 +150,41 @@ export function UsersPage() {
     await loadUsers();
   }
 
-  async function handleApprove(user: ManagedUser, role: RoleCode) {
-    await fetch(`/api/app/pengguna/${user.id}/approve`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ roles: [role] }),
-    });
-    await loadUsers();
+  async function saveUserAction(path: string, method: 'POST' | 'PATCH' | 'DELETE', roles?: RoleCode[]) {
+    setSavingUser(true);
+    setError('');
+    try {
+      const res = await fetch(`/api/app/pengguna/${path}`, {
+        method,
+        credentials: 'include',
+        ...(roles && {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ roles }),
+        }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        setError(data?.message ?? 'Gagal menyimpan perubahan pengguna.');
+        return;
+      }
+      setEditingUserId(undefined);
+      await loadUsers();
+    } catch {
+      setError('Gagal terhubung ke server.');
+    } finally {
+      setSavingUser(false);
+    }
+  }
+
+  function submitRoles(e: React.FormEvent<HTMLFormElement>, user: ManagedUser, approve: boolean) {
+    e.preventDefault();
+    const values = new FormData(e.currentTarget).getAll('roles');
+    const roles = ROLES.filter((role) => values.includes(role));
+    if (roles.length === 0) {
+      setError('Pilih minimal satu peran.');
+      return;
+    }
+    void saveUserAction(approve ? `${user.id}/approve` : user.id, approve ? 'POST' : 'PATCH', roles);
   }
 
   async function handleReject(user: ManagedUser) {
@@ -179,39 +232,26 @@ export function UsersPage() {
                     {u.email} {u.username ? `· @${u.username}` : '· (tanpa username)'}
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    aria-label={`Peran untuk ${u.email}`}
-                    defaultValue={u.roles[0] ?? 'staff'}
-                    id={`approve-role-${u.id}`}
-                    className="rounded border border-[#C6D5DC] px-2 py-1 text-xs"
-                  >
-                    {ROLES.map((r) => (
-                      <option key={r} value={r}>
-                        {r}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const sel = document.getElementById(
-                        `approve-role-${u.id}`,
-                      ) as HTMLSelectElement | null;
-                      void handleApprove(u, (sel?.value as RoleCode) ?? 'staff');
-                    }}
-                    className="rounded-lg bg-[#00645C] text-white px-3 py-1 text-xs font-medium hover:bg-[#004F48]"
-                  >
-                    Approve
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleReject(u)}
-                    className="rounded-lg border border-red-200 text-red-700 px-3 py-1 text-xs hover:bg-red-50"
-                  >
-                    Tolak
-                  </button>
-                </div>
+                <form className="w-full space-y-2" onSubmit={(e) => submitRoles(e, u, true)}>
+                  <RoleChoices user={u} defaultRoles={u.roles.length ? u.roles : ['staff']} />
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="submit"
+                      disabled={savingUser}
+                      className="rounded-lg bg-[#00645C] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#004F48] disabled:opacity-50"
+                    >
+                      Setujui
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingUser}
+                      onClick={() => void handleReject(u)}
+                      className="rounded-lg border border-red-200 px-3 py-1.5 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50"
+                    >
+                      Tolak
+                    </button>
+                  </div>
+                </form>
               </div>
             ))}
           </div>
@@ -219,7 +259,7 @@ export function UsersPage() {
       )}
 
       {error && (
-        <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-700">
+        <div role="alert" className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-700">
           {error}
         </div>
       )}
@@ -360,7 +400,55 @@ export function UsersPage() {
                       >
                         Cabut Sesi
                       </button>
+                      {u.status !== 'pending' && (
+                        <button
+                          type="button"
+                          disabled={savingUser}
+                          onClick={() => setEditingUserId(u.id)}
+                          className="rounded border border-[#C6D5DC] px-2.5 py-1 text-xs hover:bg-[#F4F7F8] disabled:opacity-50"
+                        >
+                          Edit Peran
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={savingUser}
+                        onClick={() => {
+                          if (
+                            window.confirm(
+                              `Hapus akun ${u.email}? Akses akun akan dicabut dan riwayatnya tetap tersimpan.`,
+                            )
+                          ) {
+                            void saveUserAction(u.id, 'DELETE');
+                          }
+                        }}
+                        className="rounded border border-red-200 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50"
+                      >
+                        Hapus
+                      </button>
                     </div>
+                    {editingUserId === u.id && (
+                      <form className="mt-3 space-y-2" onSubmit={(e) => submitRoles(e, u, false)}>
+                        <RoleChoices user={u} defaultRoles={u.roles} />
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="submit"
+                            disabled={savingUser}
+                            className="rounded bg-[#00645C] px-2.5 py-1 text-xs text-white hover:bg-[#004F48] disabled:opacity-50"
+                          >
+                            Simpan Peran
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingUser}
+                            onClick={() => setEditingUserId(undefined)}
+                            className="rounded border border-[#C6D5DC] px-2.5 py-1 text-xs hover:bg-[#F4F7F8] disabled:opacity-50"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      </form>
+                    )}
                   </td>
                 </tr>
               ))}
