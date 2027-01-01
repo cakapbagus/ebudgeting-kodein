@@ -1,5 +1,5 @@
 import { type AllRoleCode, MFA_REQUIRED_ROLES, type RoleCode } from '../../shared/permissions.js';
-import { and, asc, eq, gt, isNull } from 'drizzle-orm';
+import { and, asc, eq, gt, isNotNull, isNull } from 'drizzle-orm';
 import { createDb } from '../db/client.js';
 import {
   auditLogs,
@@ -149,6 +149,7 @@ export class PostgresAccessPersistence {
         roles: userRolesList,
         mfaVerified: p.totpEnabled,
         googleLinked: p.googleLinked,
+        googleSubject: p.googleSubject ?? undefined,
         rejectionReason: p.rejectionReason ?? undefined,
         discordId: p.discordId ?? undefined,
         discordVerifiedAt: p.discordVerifiedAt?.toISOString(),
@@ -208,6 +209,38 @@ export class PostgresAccessPersistence {
     store.forensicAudit.hydrate(entries);
   }
 
+  async readGoogleLink(key: { email: string } | { subject: string }) {
+    await this.flush();
+    const [profile] = await this.db
+      .select({ id: profiles.id, linked: profiles.googleLinked, status: profiles.status, subject: profiles.googleSubject })
+      .from(profiles)
+      .where('subject' in key ? eq(profiles.googleSubject, key.subject) : eq(profiles.email, key.email));
+    return profile;
+  }
+
+  async writeGoogleLink(user: UserProfile, subject: string | null, legacy = false) {
+    await this.flush();
+    try {
+      const [profile] = await this.db
+        .update(profiles)
+        .set({ googleLinked: subject !== null, googleSubject: subject, updatedAt: new Date() })
+        .where(and(
+          eq(profiles.id, user.id),
+          eq(profiles.status, 'active'),
+          subject === null ? isNotNull(profiles.passwordHash) : undefined,
+          legacy ? and(eq(profiles.googleLinked, true), isNull(profiles.googleSubject)) : undefined,
+        ))
+        .returning({ id: profiles.id });
+      return profile ? 'updated' : 'unavailable';
+    } catch (error) {
+      const cause = error instanceof Error ? (error.cause ?? error) : error;
+      if (cause && typeof cause === 'object' && 'code' in cause && cause.code === '23505') {
+        return 'duplicate';
+      }
+      throw error;
+    }
+  }
+
   persistUser(user: UserProfile) {
     if (user.id === SUPERADMIN_USER_ID || !UUID_RE.test(user.id)) return;
     const snapshot: UserProfile = {
@@ -231,6 +264,7 @@ export class PostgresAccessPersistence {
           displayName: snapshot.displayName,
           status: snapshot.status,
           googleLinked: snapshot.googleLinked,
+          googleSubject: snapshot.googleSubject ?? null,
           rejectionReason: snapshot.rejectionReason ?? null,
           passwordHash: snapshot.passwordHash ?? null,
           mustChangePassword: Boolean(snapshot.mustChangePassword),
@@ -250,7 +284,6 @@ export class PostgresAccessPersistence {
             username: snapshot.username ?? null,
             displayName: snapshot.displayName,
             status: snapshot.status,
-            googleLinked: snapshot.googleLinked,
             rejectionReason: snapshot.rejectionReason ?? null,
             passwordHash: snapshot.passwordHash ?? null,
             mustChangePassword: Boolean(snapshot.mustChangePassword),

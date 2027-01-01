@@ -20,6 +20,7 @@ export const profiles = appSchema.table('profiles', {
   displayName: text('display_name').notNull(),
   status: text('status').notNull().default('pending'),
   googleLinked: boolean('google_linked').notNull().default(false),
+  googleSubject: text('google_subject').unique('profiles_google_subject_unique'),
   rejectionReason: text('rejection_reason'),
   passwordHash: text('password_hash'),
   mustChangePassword: boolean('must_change_password').notNull().default(false),

@@ -6,6 +6,14 @@ Sistem pengelolaan anggaran, pengajuan barang/dana/reimburse, belanja modal (Cap
 - **Target deployment:** Vercel Free (Hobby).
 - **Konteks produk:** [`PRODUCT.md`](./PRODUCT.md)
 
+## Google SSO
+
+Aktifkan provider Google di Supabase Auth dan tambahkan URL lengkap halaman `/akun` untuk setiap domain aplikasi ke daftar **Redirect URLs** di Supabase, bersama URL beranda untuk login Google.
+
+Untuk akun yang sudah terdaftar, masuk terlebih dahulu lalu pilih **Tautkan Google** di **Akun Saya**. Email Google terverifikasi boleh berbeda dari email aplikasi. Satu identitas Google hanya dapat tertaut ke satu akun aplikasi. Pilih **Lepas tautan Google** untuk menonaktifkan login Google pada akun tersebut. Akun perlu memiliki kata sandi agar tautan dapat dilepas.
+
+Jalankan migrasi `0005_google_identity` sebelum merilis perubahan. Tautan lama yang masih berbasis email tetap dapat digunakan.
+
 ## Dokumentasi (`docs/`)
 
 Seluruh spesifikasi produk, arsitektur, basis data, API, desain, dan sumber SOP tersimpan di folder [`docs/`](./docs/).

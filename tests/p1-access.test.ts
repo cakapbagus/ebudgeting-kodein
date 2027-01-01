@@ -37,7 +37,6 @@ describe('P1 Identitas, RBAC, MFA & Delegasi', () => {
         email: 'guru.baru@sekolah.sch.id',
         username: 'gurubaru',
         display_name: 'Guru Baru',
-        via_google: true,
       }),
     });
     expect(redeem1.status).toBe(201);

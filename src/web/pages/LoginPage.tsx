@@ -92,8 +92,17 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
     if (!window.location.hash.includes('access_token=')) return;
     const params = new URLSearchParams(window.location.hash.slice(1));
     const accessToken = params.get('access_token');
-    if (!accessToken) return;
+    const providerToken = params.get('provider_token');
     window.history.replaceState(null, '', window.location.pathname);
+    if (window.location.pathname === '/akun') {
+      sessionStorage.removeItem('kodein.google-link');
+      setError('Sesi telah berakhir. Masuk kembali untuk menautkan Google.');
+      return;
+    }
+    if (!accessToken || !providerToken) {
+      setError('Token Google SSO tidak lengkap. Silakan coba lagi.');
+      return;
+    }
 
     void (async () => {
       setLoading(true);
@@ -104,7 +113,7 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           signal: AbortSignal.timeout(15_000),
-          body: JSON.stringify({ access_token: accessToken }),
+          body: JSON.stringify({ access_token: accessToken, provider_token: providerToken }),
         });
         const data = await res.json();
         if (!res.ok) {

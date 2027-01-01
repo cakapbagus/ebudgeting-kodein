@@ -1,11 +1,23 @@
-import { healthResponseSchema } from '@shared/health';
 import { hasRolePermission, ROLES, type RoleCode, SUPERADMIN_ROLE } from '@shared/permissions';
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useCallback, useEffect, useState } from 'react';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { AccountPage } from '../pages/AccountPage';
 import { AuditPage } from '../pages/AuditPage';
+import { BudgetPage } from '../pages/BudgetPage';
+import { CashPage } from '../pages/CashPage';
+import { DashboardPage } from '../pages/DashboardPage';
+import { IntegrationsPage } from '../pages/IntegrationsPage';
+import { InventoryPage } from '../pages/InventoryPage';
 import { LoginPage, type SessionInfo } from '../pages/LoginPage';
+import { NotificationsPage } from '../pages/NotificationsPage';
+import { PaymentsPage } from '../pages/PaymentsPage';
+import { ReceiptsPage } from '../pages/ReceiptsPage';
+import { ReconciliationPage } from '../pages/ReconciliationPage';
+import { ReportsPage } from '../pages/ReportsPage';
+import { RequestDetailPage } from '../pages/RequestDetailPage';
+import { RequestsPage } from '../pages/RequestsPage';
+import { TasksPage } from '../pages/TasksPage';
 import { UsersPage } from '../pages/UsersPage';
 import { ROLE_LABELS } from '../role-labels';
 
@@ -82,124 +94,46 @@ const NAV_ITEMS = [
   { path: '/audit', label: 'Audit', check: (r: RoleCode) => hasRolePermission(r, 'audit.read') },
 ] as const;
 
-async function fetchHealth() {
-  const response = await fetch('/api/app/health', {
-    headers: { Accept: 'application/json' },
-  });
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
-  }
-  const data: unknown = await response.json();
-  return healthResponseSchema.parse(data);
-}
-
-function ModuleView({
-  title,
-  subtitle,
-  role,
-  online = true,
+function GuardedRoute({
+  allowed,
+  children,
 }: {
-  title: string;
-  subtitle: string;
-  role: RoleCode;
-  online?: boolean;
+  allowed: boolean;
+  children: React.ReactNode;
 }) {
-  const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['app-health'],
-    queryFn: fetchHealth,
-  });
-  const showBudget = hasRolePermission(role, 'budget.read');
-
-  return (
-    <div className="space-y-4 sm:space-y-6">
-      <header className="border-b border-[#D9E2E5] pb-3 sm:pb-4">
-        <p className="text-xs font-medium text-[#475D68] sm:text-sm">
-          Peran aktif: {ROLE_LABELS[role]}
-        </p>
-        <h1 className="mt-1 break-words text-2xl font-semibold leading-8 text-[#172D36] sm:text-[28px] sm:leading-9">
-          {title}
-        </h1>
-        <p className="mt-1 text-sm leading-5 text-[#475D68]">{subtitle}</p>
-      </header>
-
-      {showBudget && (
-        <section
-          aria-label="Ringkasan anggaran bulan berjalan"
-          className="grid grid-cols-1 gap-3 sm:grid-cols-3"
-        >
-          <div className="rounded-xl border border-[#D9E2E5] bg-white p-4">
-            <p className="text-xs font-medium text-[#475D68]">Sisa buku</p>
-            <p className="tabular-nums mt-1 text-xl font-semibold text-[#172D36]">Rp10.900.000</p>
-          </div>
-          <div className="rounded-xl border border-[#D9E2E5] bg-white p-4">
-            <p className="text-xs font-medium text-[#475D68]">Dicadangkan (Siap bayar)</p>
-            <p className="tabular-nums mt-1 text-xl font-semibold text-[#784000]">Rp950.000</p>
-          </div>
-          <div className="rounded-xl border border-[#D9E2E5] bg-white p-4">
-            <p className="text-xs font-medium text-[#475D68]">Anggaran tersedia</p>
-            <p className="tabular-nums mt-1 text-xl font-semibold text-[#145B37]">Rp9.950.000</p>
-          </div>
-        </section>
-      )}
-
-      <section className="rounded-xl border border-[#D9E2E5] bg-white p-4 sm:p-6">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
-            <h2 className="text-base font-semibold text-[#172D36] sm:text-lg">
-              Status Layanan API
-            </h2>
-            <p className="mt-1 break-all text-sm text-[#475D68]">
-              Terhubung ke{' '}
-              <code className="rounded bg-[#F4F7F8] px-1.5 py-0.5">/api/app/health</code>
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={!online}
-            onClick={() => void refetch()}
-            className="min-h-11 w-full rounded-lg bg-[#00645C] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#004D47] focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#2055B2] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
-          >
-            Periksa ulang
-          </button>
-        </div>
-
-        <div className="mt-4 rounded-lg border border-[#D9E2E5] bg-[#F4F7F8] p-3.5 text-sm sm:p-4">
-          {isLoading && <p className="text-[#475D68]">Memeriksa status API...</p>}
-          {isError && (
-            <p role="alert" className="font-medium text-[#96252A]">
-              API belum dapat dihubungi. Pastikan server Hono berjalan.
-            </p>
-          )}
-          {data && (
-            <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div>
-                <dt className="text-xs text-[#475D68]">Status</dt>
-                <dd className="font-semibold text-[#145B37]">{data.status.toUpperCase()}</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-[#475D68]">Lingkungan</dt>
-                <dd className="font-medium text-[#172D36]">{data.environment}</dd>
-              </div>
-              <div className="min-w-0">
-                <dt className="text-xs text-[#475D68]">Waktu Server</dt>
-                <dd className="tabular-nums break-all font-medium text-[#172D36]">
-                  {data.timestamp}
-                </dd>
-              </div>
-            </dl>
-          )}
-        </div>
-      </section>
-    </div>
-  );
+  if (!allowed) {
+    return <Navigate to="/" replace />;
+  }
+  return <>{children}</>;
 }
 
-function AppShell() {
-  const [role, setRole] = useState<RoleCode>('finance');
+function AppShell({
+  session,
+  onLogout,
+  onRefreshSession,
+}: {
+  session: SessionInfo;
+  onLogout: () => Promise<void>;
+  onRefreshSession: () => Promise<void>;
+}) {
+  const userRoles = (session.profile?.roles ?? []).filter((r): r is RoleCode =>
+    ROLES.includes(r as RoleCode),
+  );
+  const initialRole: RoleCode =
+    session.active_role && userRoles.includes(session.active_role as RoleCode)
+      ? (session.active_role as RoleCode)
+      : (userRoles[0] ?? 'staff');
+
+  const [role, setRole] = useState<RoleCode>(initialRole);
+  const [switchingRole, setSwitchingRole] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine);
   const location = useLocation();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    setRole(initialRole);
+  }, [initialRole]);
 
   useEffect(() => {
     const onOnline = () => setOnline(true);
@@ -215,15 +149,31 @@ function AppShell() {
   const visibleNav = NAV_ITEMS.filter((item) => item.check(role));
   const canCreateRequest = visibleNav.some((item) => item.path === '/pengajuan');
 
-  const handleRoleChange = (nextRole: RoleCode) => {
-    setRole(nextRole);
-    setDrawerOpen(false);
-    const allowedPaths = NAV_ITEMS.filter((item) => item.check(nextRole)).map((i) => i.path);
-    const isAllowed =
-      allowedPaths.includes(location.pathname as (typeof allowedPaths)[number]) ||
-      location.pathname.startsWith('/pengajuan/');
-    if (!isAllowed) {
-      navigate('/', { replace: true });
+  const handleRoleChange = async (nextRole: RoleCode) => {
+    if (!userRoles.includes(nextRole) || nextRole === role) return;
+    setSwitchingRole(true);
+    try {
+      const res = await fetch('/api/app/akun/peran-aktif', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ role: nextRole }),
+      });
+      if (res.ok) {
+        setRole(nextRole);
+        setDrawerOpen(false);
+        queryClient.clear();
+        await onRefreshSession();
+        const allowedPaths = NAV_ITEMS.filter((item) => item.check(nextRole)).map((i) => i.path);
+        const isAllowed =
+          allowedPaths.includes(location.pathname as (typeof allowedPaths)[number]) ||
+          location.pathname.startsWith('/pengajuan/');
+        if (!isAllowed) {
+          navigate('/', { replace: true });
+        }
+      }
+    } finally {
+      setSwitchingRole(false);
     }
   };
 
@@ -244,194 +194,200 @@ function AppShell() {
         <Link to="/" className="truncate text-sm font-semibold text-[#00645C]">
           Anggaran Sekolah
         </Link>
-        <select
-          aria-label="Pilih peran aktif"
-          value={role}
-          onChange={(e) => handleRoleChange(e.target.value as RoleCode)}
-          className="min-h-11 max-w-[170px] rounded-lg border border-[#667D87] bg-white px-2 text-sm text-[#172D36]"
-        >
-          {ROLES.map((r) => (
-            <option key={r} value={r}>
-              {ROLE_LABELS[r]}
-            </option>
-          ))}
-        </select>
+        {userRoles.length > 1 ? (
+          <select
+            aria-label="Pilih peran aktif"
+            value={role}
+            disabled={switchingRole}
+            onChange={(e) => void handleRoleChange(e.target.value as RoleCode)}
+            className="min-h-11 max-w-[170px] rounded-lg border border-[#667D87] bg-white px-2 text-sm text-[#172D36]"
+          >
+            {userRoles.map((r) => (
+              <option key={r} value={r}>
+                {ROLE_LABELS[r]}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="rounded-lg bg-[#DCF5F0] px-2.5 py-1 text-xs font-medium text-[#00564F]">
+            {ROLE_LABELS[role]}
+          </span>
+        )}
       </header>
 
       <div className="mx-auto flex w-full max-w-[1440px]">
-        <aside className="hidden min-h-screen w-[232px] shrink-0 border-r border-[#D9E2E5] bg-white p-4 lg:block">
-          <div className="mb-4">
-            <p className="text-base font-semibold text-[#00645C]">Anggaran Sekolah</p>
-            <label className="mt-3 block text-xs font-medium text-[#475D68]">
-              Peran aktif
-              <select
-                aria-label="Pilih peran aktif desktop"
-                value={role}
-                onChange={(e) => handleRoleChange(e.target.value as RoleCode)}
-                className="mt-1 min-h-11 w-full rounded-lg border border-[#667D87] bg-white px-2.5 text-sm text-[#172D36]"
-              >
-                {ROLES.map((r) => (
-                  <option key={r} value={r}>
-                    {ROLE_LABELS[r]}
-                  </option>
-                ))}
-              </select>
-            </label>
+        <aside className="hidden min-h-screen w-[232px] shrink-0 flex-col justify-between border-r border-[#D9E2E5] bg-white p-4 lg:flex">
+          <div>
+            <div className="mb-4">
+              <p className="text-base font-semibold text-[#00645C]">Anggaran Sekolah</p>
+              {userRoles.length > 1 ? (
+                <label className="mt-3 block text-xs font-medium text-[#475D68]">
+                  Peran aktif
+                  <select
+                    aria-label="Pilih peran aktif desktop"
+                    value={role}
+                    disabled={switchingRole}
+                    onChange={(e) => void handleRoleChange(e.target.value as RoleCode)}
+                    className="mt-1 min-h-11 w-full rounded-lg border border-[#667D87] bg-white px-2.5 text-sm text-[#172D36]"
+                  >
+                    {userRoles.map((r) => (
+                      <option key={r} value={r}>
+                        {ROLE_LABELS[r]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <p className="mt-2 inline-block rounded-lg bg-[#DCF5F0] px-2.5 py-1 text-xs font-medium text-[#00564F]">
+                  Peran: {ROLE_LABELS[role]}
+                </p>
+              )}
+            </div>
+
+            <nav aria-label="Navigasi utama" className="space-y-1">
+              {visibleNav.map((item) => {
+                const active = location.pathname === item.path;
+                return (
+                  <Link
+                    key={item.path}
+                    to={item.path}
+                    className={`block min-h-11 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
+                      active ? 'bg-[#DCF5F0] text-[#00564F]' : 'text-[#172D36] hover:bg-[#F4F7F8]'
+                    }`}
+                  >
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </nav>
           </div>
 
-          <nav aria-label="Navigasi utama" className="space-y-1">
-            {visibleNav.map((item) => {
-              const active = location.pathname === item.path;
-              return (
-                <Link
-                  key={item.path}
-                  to={item.path}
-                  className={`block min-h-11 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
-                    active ? 'bg-[#DCF5F0] text-[#00564F]' : 'text-[#172D36] hover:bg-[#F4F7F8]'
-                  }`}
-                >
-                  {item.label}
-                </Link>
-              );
-            })}
-          </nav>
+          <div className="mt-6 border-t border-[#D9E2E5] pt-4 text-xs">
+            <p className="truncate font-semibold text-[#172D36]">
+              {session.profile?.display_name ?? 'Pengguna'}
+            </p>
+            <p className="truncate text-[#475D68]">{session.profile?.email}</p>
+            <button
+              type="button"
+              onClick={() => void onLogout()}
+              className="mt-3 min-h-11 w-full rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm font-medium text-[#172D36] hover:bg-[#F4F7F8]"
+            >
+              Keluar
+            </button>
+          </div>
         </aside>
 
         <main className="min-w-0 flex-1 px-4 py-4 pb-24 sm:px-6 sm:py-6 lg:px-8 lg:pb-8">
           <Routes>
-            <Route
-              path="/"
-              element={
-                <ModuleView
-                  title="Beranda"
-                  subtitle="Ringkasan tugas aktif, urgensi, dan tenggat sesuai peran."
-                  role={role}
-                />
-              }
-            />
-            <Route
-              path="/tugas"
-              element={
-                <ModuleView
-                  title="Tugas saya"
-                  subtitle="Daftar perlu tindakan, delegasi, tembusan, dan persetujuan cepat/massal."
-                  role={role}
-                />
-              }
-            />
+            <Route path="/" element={<DashboardPage role={role} />} />
+            <Route path="/tugas" element={<TasksPage />} />
             <Route
               path="/pengajuan"
               element={
-                <ModuleView
-                  title="Pengajuan saya"
-                  subtitle="Formulir dinamis, draf otomatis, revisi, dan templat rutin."
-                  role={role}
-                />
+                <GuardedRoute allowed={canCreateRequest}>
+                  <RequestsPage />
+                </GuardedRoute>
               }
             />
-            <Route
-              path="/pengajuan/:id"
-              element={
-                <ModuleView
-                  title="Detail pengajuan"
-                  subtitle="Rincian, bukti, timeline, dan tindakan berizin."
-                  role={role}
-                />
-              }
-            />
+            <Route path="/pengajuan/:id" element={<RequestDetailPage />} />
             <Route
               path="/penerimaan"
               element={
-                <ModuleView
-                  title="Penerimaan & LPJ"
-                  subtitle="Konfirmasi barang lengkap/parsial, LPJ H+2, dan refund."
-                  role={role}
-                />
+                <GuardedRoute
+                  allowed={
+                    hasRolePermission(role, 'receipt.confirm') ||
+                    hasRolePermission(role, 'capex.physical.confirm')
+                  }
+                >
+                  <ReceiptsPage />
+                </GuardedRoute>
               }
             />
             <Route
               path="/anggaran"
               element={
-                <ModuleView
-                  title="Anggaran"
-                  subtitle="Sisa buku, cadangan aktif, anggaran tersedia, RAB, dan tambahan pagu."
-                  role={role}
-                />
+                <GuardedRoute allowed={hasRolePermission(role, 'budget.read')}>
+                  <BudgetPage role={role} />
+                </GuardedRoute>
               }
             />
             <Route
               path="/pembayaran"
               element={
-                <ModuleView
-                  title="Pembayaran"
-                  subtitle="Menunggu anggaran, siap dibayarkan, dalam proses, dan perlu rekonsiliasi."
-                  role={role}
-                />
+                <GuardedRoute
+                  allowed={
+                    hasRolePermission(role, 'payment.execute') ||
+                    hasRolePermission(role, 'purchase.execute')
+                  }
+                >
+                  <PaymentsPage />
+                </GuardedRoute>
               }
             />
             <Route
               path="/kas"
               element={
-                <ModuleView
-                  title="Rekening & kas"
-                  subtitle="Saldo internal, kas tunai, impor mutasi CSV/Excel, dan pencocokan."
-                  role={role}
-                />
+                <GuardedRoute allowed={hasRolePermission(role, 'cash.manage')}>
+                  <CashPage />
+                </GuardedRoute>
               }
             />
             <Route
               path="/inventori"
               element={
-                <ModuleView
-                  title="Inventori"
-                  subtitle="Stok, lokasi, aset tetap, alokasi, serah terima, dan opname."
-                  role={role}
-                />
+                <GuardedRoute
+                  allowed={
+                    hasRolePermission(role, 'inventory.manage') ||
+                    hasRolePermission(role, 'inventory.lookup')
+                  }
+                >
+                  <InventoryPage role={role} />
+                </GuardedRoute>
               }
             />
             <Route
               path="/rekonsiliasi"
               element={
-                <ModuleView
-                  title="Rekonsiliasi"
-                  subtitle="Selisih, jurnal koreksi D17, dan tutup buku bulanan."
-                  role={role}
-                />
+                <GuardedRoute allowed={hasRolePermission(role, 'period.close')}>
+                  <ReconciliationPage />
+                </GuardedRoute>
               }
             />
             <Route
               path="/laporan"
               element={
-                <ModuleView
-                  title="Laporan"
-                  subtitle="Realisasi kegiatan, histori periode, dan ekspor PDF/Excel."
-                  role={role}
-                />
+                <GuardedRoute allowed={hasRolePermission(role, 'report.read')}>
+                  <ReportsPage />
+                </GuardedRoute>
               }
             />
-            <Route
-              path="/notifikasi"
-              element={
-                <ModuleView
-                  title="Notifikasi"
-                  subtitle="Riwayat pemberitahuan pribadi dan status baca."
-                  role={role}
-                />
-              }
-            />
+            <Route path="/notifikasi" element={<NotificationsPage />} />
             <Route path="/akun" element={<AccountPage />} />
-            <Route path="/admin" element={<UsersPage />} />
+            <Route
+              path="/admin"
+              element={
+                <GuardedRoute allowed={hasRolePermission(role, 'identity.manage')}>
+                  <UsersPage />
+                </GuardedRoute>
+              }
+            />
             <Route
               path="/integrasi"
               element={
-                <ModuleView
-                  title="Integrasi"
-                  subtitle="Manajemen API key, scope CRUD, rotasi, dan dokumentasi OpenAPI."
-                  role={role}
-                />
+                <GuardedRoute allowed={hasRolePermission(role, 'api.keys.manage')}>
+                  <IntegrationsPage />
+                </GuardedRoute>
               }
             />
-            <Route path="/audit" element={<AuditPage />} />
+            <Route
+              path="/audit"
+              element={
+                <GuardedRoute allowed={hasRolePermission(role, 'audit.read')}>
+                  <AuditPage />
+                </GuardedRoute>
+              }
+            />
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </main>
       </div>
@@ -473,6 +429,22 @@ function AppShell() {
                 </Link>
               ))}
             </nav>
+            <div className="mt-4 border-t border-[#D9E2E5] pt-3 text-xs">
+              <p className="truncate font-semibold text-[#172D36]">
+                {session.profile?.display_name ?? 'Pengguna'}
+              </p>
+              <p className="truncate text-[#475D68]">{session.profile?.email}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  void onLogout();
+                }}
+                className="mt-2 min-h-11 w-full rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm font-medium text-[#172D36] hover:bg-[#F4F7F8]"
+              >
+                Keluar
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -656,7 +628,13 @@ function AuthGate() {
     return <SuperadminShell session={session} onLogout={handleLogout} />;
   }
 
-  return <AppShell />;
+  return (
+    <AppShell
+      session={session}
+      onLogout={handleLogout}
+      onRefreshSession={refreshSession}
+    />
+  );
 }
 
 export function App() {

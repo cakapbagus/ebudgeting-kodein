@@ -1,8 +1,9 @@
 import { Hono } from 'hono';
 import { deleteCookie, setCookie } from 'hono/cookie';
 import { z } from 'zod';
-import { PERMISSIONS, ROLES, SUPERADMIN_ROLE } from '../../shared/permissions.js';
+import { PERMISSIONS, ROLES, type RoleCode, SUPERADMIN_ROLE } from '../../shared/permissions.js';
 import { MIN_PASSWORD_LENGTH } from '../access/crypto.js';
+import { googleTokensSchema, verifyGoogleIdentity } from '../access/google.js';
 import {
   type AppEnv,
   extractSessionToken,
@@ -30,8 +31,7 @@ const registerSchema = z.object({
   requested_role: z.enum(ROLES).optional(),
 });
 
-const googleAuthSchema = z.object({
-  access_token: z.string().min(1).optional(),
+const googleAuthSchema = googleTokensSchema.partial().extend({
   email: z.string().email().optional(),
   display_name: z.string().trim().max(100).optional(),
   dev_simulation: z.boolean().optional(),
@@ -82,7 +82,7 @@ const createInviteSchema = z.object({
   expires_at: z.string().datetime(),
 });
 
-const redeemInviteSchema = z.object({
+const redeemInviteSchema = googleTokensSchema.partial().extend({
   token: z.string().min(1),
   email: z.string().email(),
   username: z.string().min(3).max(40),
@@ -142,12 +142,33 @@ export function createAccessRoutes(
         422,
       );
     }
+    let googleSubject: string | undefined;
+    if (parsed.data.via_google) {
+      const tokens = googleTokensSchema.safeParse(parsed.data);
+      if (!tokens.success) {
+        failureLimiter.recordFailure(ip);
+        return c.json({ code: 'INVALID_CREDENTIAL', message: 'Token Google SSO tidak lengkap.', request_id: reqId }, 401);
+      }
+      const identity = await verifyGoogleIdentity(tokens.data);
+      if ('error' in identity) {
+        failureLimiter.recordFailure(ip);
+        return c.json({ code: 'GOOGLE_VERIFICATION_FAILED', message: identity.error, request_id: reqId }, identity.status);
+      }
+      if (identity.email !== parsed.data.email.toLowerCase()) {
+        failureLimiter.recordFailure(ip);
+        return c.json({ code: 'GOOGLE_LINK_DENIED', message: 'Email Google harus sama dengan email undangan.', request_id: reqId }, 403);
+      }
+      if (await store.googleIdentityOwner(identity)) {
+        return c.json({ code: 'GOOGLE_LINK_DENIED', message: 'Akun Google ini sudah tertaut.', request_id: reqId }, 409);
+      }
+      googleSubject = identity.subject;
+    }
     const result = store.redeemInvitation({
       rawToken: parsed.data.token,
       email: parsed.data.email,
       username: parsed.data.username,
       displayName: parsed.data.display_name,
-      viaGoogle: parsed.data.via_google,
+      googleSubject,
     });
     if ('error' in result) {
       failureLimiter.recordFailure(ip);
@@ -318,54 +339,40 @@ export function createAccessRoutes(
     }
 
     let email: string | undefined;
+    let subject: string | undefined;
     let displayName: string | undefined;
 
-    if (parsed.data.access_token) {
-      const supabaseUrl = process.env.VITE_SUPABASE_URL;
-      const supabaseAnon = process.env.VITE_SUPABASE_ANON_KEY;
-      if (!supabaseUrl || !supabaseAnon || supabaseUrl.includes('your-project')) {
-        return c.json(
-          {
-            code: 'SSO_NOT_CONFIGURED',
-            message: 'Supabase Auth belum dikonfigurasi untuk Google SSO.',
-            request_id: reqId,
-          },
-          503,
-        );
+    if (parsed.data.access_token || parsed.data.provider_token) {
+      const tokens = googleTokensSchema.safeParse(parsed.data);
+      if (!tokens.success) {
+        return c.json({ code: 'INVALID_CREDENTIAL', message: 'Token Google SSO tidak lengkap.', request_id: reqId }, 401);
       }
-      const verifyRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
-        headers: {
-          Authorization: `Bearer ${parsed.data.access_token}`,
-          apikey: supabaseAnon,
-        },
-      }).catch(() => null);
-      if (!verifyRes || !verifyRes.ok) {
-        return c.json(
-          { code: 'INVALID_CREDENTIAL', message: 'Token Google SSO tidak valid.', request_id: reqId },
-          401,
-        );
+      const identity = await verifyGoogleIdentity(tokens.data);
+      if ('error' in identity) {
+        return c.json({ code: 'GOOGLE_VERIFICATION_FAILED', message: identity.error, request_id: reqId }, identity.status);
       }
-      const supaUser = (await verifyRes.json()) as {
-        email?: string;
-        user_metadata?: { full_name?: string; name?: string };
-      };
-      email = supaUser.email;
-      displayName = supaUser.user_metadata?.full_name ?? supaUser.user_metadata?.name;
-    } else if (parsed.data.dev_simulation && process.env.APP_ENV !== 'production') {
-      email = parsed.data.email;
+      ({ email, subject, displayName } = identity);
+    } else if (
+      parsed.data.dev_simulation &&
+      process.env.APP_ENV !== 'production' &&
+      process.env.NODE_ENV !== 'production' &&
+      !process.env.VERCEL
+    ) {
+      email = parsed.data.email?.toLowerCase();
+      subject = email && `local:${email}`;
       displayName = parsed.data.display_name;
     }
 
-    if (!email) {
+    if (!email || !subject) {
       return c.json(
         { code: 'VALIDATION_ERROR', message: 'Email Google tidak ditemukan.', request_id: reqId },
         422,
       );
     }
 
-    const result = store.registerOrLoginGoogle({ email, displayName }, { ip, userAgent });
+    const result = await store.registerOrLoginGoogle({ email, subject, displayName }, { ip, userAgent });
     if ('error' in result) {
-      return c.json({ code: result.code, message: result.error, request_id: reqId }, 403);
+      return c.json({ code: result.code, message: result.error, request_id: reqId }, result.code === 'ACCOUNT_REFRESH_REQUIRED' ? 503 : 403);
     }
 
     if (result.pending) {
@@ -545,7 +552,7 @@ export function createAccessRoutes(
 
   router.use('*', requireAuth(store));
 
-  router.get('/akun', (c) => {
+  router.get('/akun', async (c) => {
     const actor = c.get('actor');
     return c.json({
       id: actor.user.id,
@@ -555,9 +562,47 @@ export function createAccessRoutes(
       active_role: actor.activeRole,
       roles: actor.user.roles,
       mfa_verified: actor.mfaVerified,
-      google_linked: actor.user.googleLinked,
+      google_linked: await store.readOwnGoogleLink(actor.user),
+      google_manageable: actor.user.id !== SUPERADMIN_USER_ID,
+      google_can_unlink: Boolean(actor.user.passwordHash),
       discord_linked: Boolean(actor.user.discordId && actor.user.discordVerifiedAt),
     });
+  });
+
+  router.post('/akun/google', async (c) => {
+    const request_id = c.res.headers.get('X-Request-Id') ?? '';
+    const tokens = googleTokensSchema.safeParse(await c.req.json().catch(() => null));
+    if (!tokens.success) {
+      return c.json({ code: 'VALIDATION_ERROR', message: 'Token Google SSO tidak lengkap.', request_id }, 422);
+    }
+    const identity = await verifyGoogleIdentity(tokens.data);
+    if ('error' in identity) {
+      return c.json({ code: 'GOOGLE_VERIFICATION_FAILED', message: identity.error, request_id }, identity.status);
+    }
+    const resolved = store.resolveActor(extractSessionToken(c));
+    if (resolved.error || !resolved.actor) {
+      return c.json({ code: 'INVALID_CREDENTIAL', message: 'Sesi tidak sah.', request_id }, 401);
+    }
+    const result = await store.updateOwnGoogleLink(resolved.actor, identity, {
+      ip: extractClientIp(c.req.raw.headers),
+      userAgent: c.req.header('user-agent') ?? 'unknown',
+    });
+    if ('error' in result) {
+      return c.json({ code: 'GOOGLE_LINK_DENIED', message: result.error, request_id }, 'duplicate' in result ? 409 : 403);
+    }
+    return c.json({ google_linked: true });
+  });
+
+  router.delete('/akun/google', async (c) => {
+    const request_id = c.res.headers.get('X-Request-Id') ?? '';
+    const result = await store.updateOwnGoogleLink(c.get('actor'), null, {
+      ip: extractClientIp(c.req.raw.headers),
+      userAgent: c.req.header('user-agent') ?? 'unknown',
+    });
+    if ('error' in result) {
+      return c.json({ code: 'GOOGLE_UNLINK_DENIED', message: result.error, request_id }, 409);
+    }
+    return c.json({ google_linked: false });
   });
 
   router.patch('/akun/username', async (c) => {
@@ -578,6 +623,30 @@ export function createAccessRoutes(
       return c.json({ code: 'CONFLICT', message: res.error, request_id: reqId }, 409);
     }
     return c.json({ user: res.user });
+  });
+
+  router.patch('/akun/peran-aktif', async (c) => {
+    const reqId = c.res.headers.get('X-Request-Id') ?? '';
+    const body = (await c.req.json().catch(() => null)) as { role?: string } | null;
+    const nextRole = body?.role;
+    if (!nextRole || !ROLES.includes(nextRole as RoleCode)) {
+      return c.json(
+        { code: 'VALIDATION_ERROR', message: 'Peran tidak valid.', request_id: reqId },
+        422,
+      );
+    }
+    const token = extractSessionToken(c);
+    if (!token) {
+      return c.json(
+        { code: 'INVALID_CREDENTIAL', message: 'Sesi tidak sah.', request_id: reqId },
+        401,
+      );
+    }
+    const res = store.switchActiveRole(token, nextRole as RoleCode);
+    if ('error' in res) {
+      return c.json({ code: 'FORBIDDEN', message: res.error, request_id: reqId }, 403);
+    }
+    return c.json({ active_role: res.activeRole });
   });
 
   router.post('/undangan', requirePermission(store, 'identity.manage'), async (c) => {

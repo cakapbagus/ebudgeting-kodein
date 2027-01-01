@@ -44,6 +44,7 @@ export interface UserProfile {
   roles: AllRoleCode[];
   mfaVerified: boolean;
   googleLinked: boolean;
+  googleSubject?: string;
   rejectionReason?: string;
   discordId?: string;
   discordVerifiedAt?: string;
@@ -546,7 +547,7 @@ export class AccessStore {
     email: string;
     username: string;
     displayName: string;
-    viaGoogle: boolean;
+    googleSubject?: string;
     now?: Date;
   }) {
     const hash = hashToken(input.rawToken);
@@ -580,12 +581,9 @@ export class AccessStore {
       status: 'active',
       roles: inv.roles,
       mfaVerified: false,
-      googleLinked: input.viaGoogle,
+      googleLinked: Boolean(input.googleSubject),
+      googleSubject: input.googleSubject,
     };
-
-    if (existing && input.viaGoogle) {
-      existing.googleLinked = true;
-    }
 
     this.users.set(profile.id, profile);
     this.persistence?.persistUser(profile);
@@ -839,10 +837,10 @@ export class AccessStore {
     return { user: this.toSafeUser(profile) };
   }
 
-  registerOrLoginGoogle(
-    input: { email: string; displayName?: string },
+  async registerOrLoginGoogle(
+    input: { email: string; subject: string; displayName?: string },
     meta?: RequestMeta,
-  ):
+  ): Promise<
     | {
         pending: true;
         user: ReturnType<AccessStore['toSafeUser']>;
@@ -858,12 +856,26 @@ export class AccessStore {
       }
     | {
         error: string;
-        code: 'ACCOUNT_PENDING' | 'ACCOUNT_REJECTED' | 'ACCOUNT_INACTIVE';
-      } {
+        code: 'ACCOUNT_PENDING' | 'ACCOUNT_REJECTED' | 'ACCOUNT_INACTIVE' | 'GOOGLE_NOT_LINKED' | 'ACCOUNT_REFRESH_REQUIRED';
+      }
+  > {
     const email = input.email.trim().toLowerCase();
-    const existing = [...this.users.values()].find((u) => u.email.toLowerCase() === email);
+    const persisted = this.persistence && (
+      (await this.persistence.readGoogleLink({ subject: input.subject })) ??
+      (await this.persistence.readGoogleLink({ email }))
+    );
+    const existing = this.persistence
+      ? (persisted && this.users.get(persisted.id))
+      : ([...this.users.values()].find((u) => u.googleSubject === input.subject) ??
+        [...this.users.values()].find((u) => u.email.toLowerCase() === email));
+    if (this.persistence && (persisted?.id !== existing?.id || persisted?.status !== existing?.status)) {
+      return { error: 'Data akun sedang diperbarui. Silakan coba lagi.', code: 'ACCOUNT_REFRESH_REQUIRED' };
+    }
 
     if (!existing) {
+      if (this.getSuperadminConfig()?.email.toLowerCase() === email) {
+        return { error: 'Akun ini tidak mendukung Google SSO.', code: 'ACCOUNT_INACTIVE' };
+      }
       const displayName = input.displayName?.trim() || email.split('@')[0] || 'Pengguna Google';
       const profile: UserProfile = {
         id: crypto.randomUUID(),
@@ -874,6 +886,7 @@ export class AccessStore {
         roles: ['staff'],
         mfaVerified: false,
         googleLinked: true,
+        googleSubject: input.subject,
         totpEnabled: false,
       };
       this.users.set(profile.id, profile);
@@ -900,12 +913,6 @@ export class AccessStore {
       return { error: 'Akun tidak aktif.', code: 'ACCOUNT_INACTIVE' };
     }
 
-    // Tautkan Google otomatis jika belum tertaut
-    if (!existing.googleLinked) {
-      existing.googleLinked = true;
-      this.persistence?.persistUser(existing);
-    }
-
     if (existing.status === 'pending') {
       return {
         error: 'Akun Google Anda sudah terdaftar dan sedang menunggu persetujuan admin.',
@@ -922,6 +929,20 @@ export class AccessStore {
     }
     if (existing.status !== 'active') {
       return { error: 'Akun tidak aktif.', code: 'ACCOUNT_INACTIVE' };
+    }
+    const linked = persisted?.linked ?? existing.googleLinked;
+    const subject = persisted ? persisted.subject : existing.googleSubject;
+    if (!linked || (subject && subject !== input.subject)) {
+      return {
+        error: 'Google SSO belum tertaut. Masuk dengan kata sandi lalu tautkan Google di Akun Saya.',
+        code: 'GOOGLE_NOT_LINKED',
+      };
+    }
+    if (!subject) {
+      if (this.persistence && await this.persistence.writeGoogleLink(existing, input.subject, true) !== 'updated') {
+        return { error: 'Status tautan Google berubah. Silakan coba lagi.', code: 'ACCOUNT_REFRESH_REQUIRED' };
+      }
+      existing.googleSubject = input.subject;
     }
 
     const activeRole = existing.roles[0] ?? 'staff';
@@ -1012,6 +1033,83 @@ export class AccessStore {
       afterSummary: { status: 'rejected', reason: user.rejectionReason ?? null },
     });
     return { user: this.toSafeUser(user) };
+  }
+
+  switchActiveRole(
+    token: string,
+    nextRole: RoleCode,
+  ): { activeRole: AllRoleCode } | { error: string } {
+    const session = this.sessions.get(token);
+    if (!session) {
+      return { error: 'Sesi tidak ditemukan.' };
+    }
+    const user = this.users.get(session.userId);
+    if (!user) {
+      return { error: 'Pengguna tidak ditemukan.' };
+    }
+    if (!user.roles.includes(nextRole)) {
+      return { error: 'Peran tidak dimiliki oleh akun ini.' };
+    }
+    session.activeRole = nextRole;
+    this.persistence?.persistSession(session);
+    return { activeRole: session.activeRole };
+  }
+
+  async readOwnGoogleLink(user: UserProfile) {
+    if (!this.persistence || user.id === SUPERADMIN_USER_ID) return user.googleLinked;
+    const profile = await this.persistence.readGoogleLink({ email: user.email.toLowerCase() });
+    return profile?.id === user.id && profile.linked;
+  }
+
+  async googleIdentityOwner(identity: { email: string; subject: string }) {
+    if (this.persistence) {
+      const owner = await this.persistence.readGoogleLink({ subject: identity.subject });
+      if (owner) return owner.id;
+      const legacy = await this.persistence.readGoogleLink({ email: identity.email });
+      return legacy?.linked && !legacy.subject ? legacy.id : undefined;
+    }
+    return [...this.users.values()].find((user) => user.googleSubject === identity.subject || (
+      user.googleLinked && !user.googleSubject && user.email.toLowerCase() === identity.email
+    ))?.id;
+  }
+
+  async updateOwnGoogleLink(actor: ActorContext, identity: { email: string; subject: string } | null, meta?: RequestMeta) {
+    const { user } = actor;
+    if (user.id === SUPERADMIN_USER_ID) {
+      return { error: 'Akun superadmin tidak mendukung Google SSO.' };
+    }
+    const linked = identity !== null;
+    const duplicate = { error: 'Akun Google ini sudah tertaut ke akun aplikasi lain.', duplicate: true };
+    if (identity) {
+      const owner = await this.googleIdentityOwner(identity);
+      if (owner && owner !== user.id) return duplicate;
+    }
+    if (!linked && !user.passwordHash) {
+      return { error: 'Akun harus memiliki kata sandi sebelum melepas tautan Google.' };
+    }
+    if (this.persistence) {
+      const result = await this.persistence.writeGoogleLink(user, identity?.subject ?? null);
+      if (result === 'duplicate') return duplicate;
+      if (result !== 'updated') return { error: 'Status akun berubah. Muat ulang halaman dan coba lagi.' };
+    } else if (identity && [...this.users.values()].some(
+      (other) => other.id !== user.id && other.googleSubject === identity.subject,
+    )) {
+      return duplicate;
+    }
+    user.googleLinked = linked;
+    user.googleSubject = identity?.subject;
+    this.forensicAudit.append({
+      actorId: user.id,
+      actorUsername: user.username ?? user.email,
+      actorRole: actor.activeRole,
+      action: linked ? 'auth.google.link' : 'auth.google.unlink',
+      targetId: user.id,
+      outcome: 'success',
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+      afterSummary: { google_linked: linked },
+    });
+    return { ok: true };
   }
 
   updateOwnUsername(

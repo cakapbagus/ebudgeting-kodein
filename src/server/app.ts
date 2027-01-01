@@ -6,8 +6,13 @@ import { AccessStore } from './access/store.js';
 import { createAccessRoutes } from './http/access-routes.js';
 import { createInternalRoutes } from './http/internal-routes.js';
 import { createV1Routes } from './http/v1-routes.js';
+import { createWorkspaceRoutes } from './http/workspace-routes.js';
 import { ApiKeyManager } from './modules/api-keys.js';
+import { FinanceService } from './modules/finance.js';
+import { InventoryRefundService } from './modules/inventory-refund.js';
 import { NotificationService } from './modules/notifications.js';
+import { ReconciliationService } from './modules/reconciliation.js';
+import { RequestService } from './modules/requests.js';
 
 function resolveEnvironment(): HealthResponse['environment'] {
   const raw = process.env.APP_ENV ?? process.env.VERCEL_ENV ?? 'development';
@@ -22,6 +27,10 @@ export interface AppDependencies {
   notifications?: NotificationService;
   apiKeyManager?: ApiKeyManager;
   failureLimiter?: FailureRateLimiter;
+  requests?: RequestService;
+  finance?: FinanceService;
+  inventory?: InventoryRefundService;
+  reconciliation?: ReconciliationService;
 }
 
 export function createApp(deps?: AppDependencies) {
@@ -32,6 +41,18 @@ export function createApp(deps?: AppDependencies) {
   const notifications = deps?.notifications ?? new NotificationService();
   const apiKeyManager = deps?.apiKeyManager ?? new ApiKeyManager();
   const failureLimiter = deps?.failureLimiter ?? new FailureRateLimiter();
+  const requests = deps?.requests ?? new RequestService();
+  const finance = deps?.finance ?? new FinanceService();
+  if (finance.accounts.size === 0) {
+    finance.seedDefaultAccounts();
+  }
+  if (finance.periods.size === 0) {
+    const now = new Date();
+    const monthStart = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-01`;
+    finance.openPeriod(monthStart);
+  }
+  const inventory = deps?.inventory ?? new InventoryRefundService(finance);
+  const reconciliation = deps?.reconciliation ?? new ReconciliationService(finance);
 
   const app = new Hono().basePath('/api');
 
@@ -90,6 +111,18 @@ export function createApp(deps?: AppDependencies) {
   });
 
   app.route('/app', createAccessRoutes(accessStore, failureLimiter));
+  app.route(
+    '/app',
+    createWorkspaceRoutes({
+      store: accessStore,
+      requests,
+      finance,
+      inventory,
+      reconciliation,
+      notifications,
+      apiKeyManager,
+    }),
+  );
   app.route('/v1', createV1Routes(apiKeyManager).router);
   app.route('/internal', createInternalRoutes(notifications));
 

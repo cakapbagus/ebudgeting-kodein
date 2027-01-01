@@ -29,6 +29,20 @@
       "when": 1798802487170,
       "tag": "0003_profile_status_default",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798802487171,
+      "tag": "0004_profiles_email_and_nullable_grantor",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798802487172,
+      "tag": "0005_google_identity",
+      "breakpoints": true
     }
   ]
 }
