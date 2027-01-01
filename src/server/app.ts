@@ -1,0 +1,87 @@
+import type { HealthResponse } from '@shared/health';
+import { Hono } from 'hono';
+import { FailureRateLimiter } from './access/security';
+import { AccessStore } from './access/store';
+import { createAccessRoutes } from './http/access-routes';
+import { createInternalRoutes } from './http/internal-routes';
+import { createV1Routes } from './http/v1-routes';
+import { ApiKeyManager } from './modules/api-keys';
+import { NotificationService } from './modules/notifications';
+
+function resolveEnvironment(): HealthResponse['environment'] {
+  const raw = process.env.APP_ENV ?? process.env.VERCEL_ENV ?? 'development';
+  if (raw === 'production' || raw === 'preview') {
+    return raw;
+  }
+  return 'development';
+}
+
+export interface AppDependencies {
+  accessStore?: AccessStore;
+  notifications?: NotificationService;
+  apiKeyManager?: ApiKeyManager;
+  failureLimiter?: FailureRateLimiter;
+}
+
+export function createApp(deps?: AppDependencies) {
+  const accessStore = deps?.accessStore ?? new AccessStore();
+  if (!deps?.accessStore && accessStore.storageMode === 'memory') {
+    accessStore.seedDefaultUsers();
+  }
+  const notifications = deps?.notifications ?? new NotificationService();
+  const apiKeyManager = deps?.apiKeyManager ?? new ApiKeyManager();
+  const failureLimiter = deps?.failureLimiter ?? new FailureRateLimiter();
+
+  const app = new Hono().basePath('/api');
+
+  app.use('*', async (c, next) => {
+    const requestId = c.req.header('x-request-id') ?? crypto.randomUUID();
+    c.header('X-Request-Id', requestId);
+    c.header('Cache-Control', 'no-store');
+    await accessStore.ensureReady();
+    await next();
+    await accessStore.flush();
+  });
+
+  app.get('/app/health', (c) => {
+    const payload: HealthResponse = {
+      status: 'ok',
+      service: 'ebudgeting-kodein',
+      environment: resolveEnvironment(),
+      timestamp: new Date().toISOString(),
+    };
+    return c.json(payload, 200);
+  });
+
+  app.route('/app', createAccessRoutes(accessStore, failureLimiter));
+  app.route('/v1', createV1Routes(apiKeyManager).router);
+  app.route('/internal', createInternalRoutes(notifications));
+
+  app.notFound((c) => {
+    const requestId = c.res.headers.get('X-Request-Id') ?? crypto.randomUUID();
+    return c.json(
+      {
+        code: 'NOT_FOUND',
+        message: 'Endpoint tidak ditemukan.',
+        request_id: requestId,
+      },
+      404,
+    );
+  });
+
+  app.onError((_err, c) => {
+    const requestId = c.res.headers.get('X-Request-Id') ?? crypto.randomUUID();
+    return c.json(
+      {
+        code: 'INTERNAL_ERROR',
+        message: 'Terjadi kesalahan pada server.',
+        request_id: requestId,
+      },
+      500,
+    );
+  });
+
+  return app;
+}
+
+export const app = createApp();

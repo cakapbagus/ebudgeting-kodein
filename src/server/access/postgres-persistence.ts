@@ -1,0 +1,385 @@
+import {
+  type AllRoleCode,
+  MFA_REQUIRED_ROLES,
+  type RoleCode,
+} from '@shared/permissions';
+import { and, asc, eq, gt, isNull } from 'drizzle-orm';
+import { createDb } from '../db/client';
+import {
+  auditLogs,
+  profiles,
+  roles,
+  sessions,
+  superadminMfa,
+  userRoles,
+} from '../db/schema';
+import type { ForensicAuditEntry } from './audit';
+import {
+  type AccessStore,
+  hashToken,
+  type SessionRecord,
+  SUPERADMIN_USER_ID,
+  type SuperadminMfaState,
+  type UserProfile,
+} from './store';
+
+const STANDARD_ROLES: Array<{ code: RoleCode; name: string }> = [
+  { code: 'staff', name: 'Staf' },
+  { code: 'sarpras', name: 'Kabid Sarpras' },
+  { code: 'finance', name: 'Finance' },
+  { code: 'kepsek', name: 'Kepala Sekolah' },
+  { code: 'yayasan', name: 'Yayasan' },
+  { code: 'pic_project', name: 'PIC Proyek' },
+  { code: 'admin', name: 'Admin' },
+  { code: 'api_manager', name: 'API Manager' },
+];
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export class PostgresAccessPersistence {
+  private readonly db: ReturnType<typeof createDb>;
+  private roleIdByCode = new Map<string, string>();
+  private readyPromise: Promise<void> | null = null;
+  private writeQueue: Promise<void> = Promise.resolve();
+
+  constructor(databaseUrl: string) {
+    this.db = createDb(databaseUrl);
+  }
+
+  ensureReady(store: AccessStore): Promise<void> {
+    if (!this.readyPromise) {
+      this.readyPromise = this.hydrate(store).catch((err) => {
+        console.error('[ebudgeting-kodein] Gagal memuat data awal PostgreSQL:', err);
+        this.readyPromise = null;
+        throw err;
+      });
+    }
+    return this.readyPromise;
+  }
+
+  flush(): Promise<void> {
+    return this.writeQueue;
+  }
+
+  private enqueue(label: string, fn: () => Promise<void>) {
+    this.writeQueue = this.writeQueue
+      .then(fn)
+      .catch((err) => {
+        console.error(`[ebudgeting-kodein] Gagal menyimpan ${label} ke PostgreSQL:`, err);
+      });
+  }
+
+  private async ensureRolesSeeded() {
+    for (const r of STANDARD_ROLES) {
+      await this.db
+        .insert(roles)
+        .values({
+          code: r.code,
+          name: r.name,
+          requiresMfa: MFA_REQUIRED_ROLES.has(r.code),
+        })
+        .onConflictDoNothing({ target: roles.code });
+    }
+    const allRoles = await this.db.select().from(roles);
+    this.roleIdByCode.clear();
+    for (const r of allRoles) {
+      this.roleIdByCode.set(r.code, r.id);
+    }
+  }
+
+  private async hydrate(store: AccessStore) {
+    await this.ensureRolesSeeded();
+
+    const roleCodeById = new Map<string, AllRoleCode>();
+    for (const [code, id] of this.roleIdByCode.entries()) {
+      roleCodeById.set(id, code as AllRoleCode);
+    }
+
+    // 1. Load superadmin MFA state
+    const mfaRows = await this.db
+      .select()
+      .from(superadminMfa)
+      .where(eq(superadminMfa.id, 'singleton'))
+      .limit(1);
+    if (mfaRows[0]) {
+      store.superadminMfa.totpEnabled = mfaRows[0].totpEnabled;
+      store.superadminMfa.totpSecretEncrypted = mfaRows[0].totpSecretEncrypted ?? undefined;
+      store.superadminMfa.recoveryCodeHashes = mfaRows[0].recoveryCodeHashes ?? [];
+    }
+
+    // 2. Load profiles + active user_roles
+    const [profileRows, userRoleRows] = await Promise.all([
+      this.db.select().from(profiles),
+      this.db.select().from(userRoles).where(isNull(userRoles.revokedAt)),
+    ]);
+
+    const rolesByUser = new Map<string, AllRoleCode[]>();
+    for (const ur of userRoleRows) {
+      const code = roleCodeById.get(ur.roleId);
+      if (!code) continue;
+      const list = rolesByUser.get(ur.userId) ?? [];
+      if (!list.includes(code)) list.push(code);
+      rolesByUser.set(ur.userId, list);
+    }
+
+    store.users.clear();
+    for (const p of profileRows) {
+      const userRolesList = rolesByUser.get(p.id) ?? ['staff'];
+      store.users.set(p.id, {
+        id: p.id,
+        email: p.email ?? `${p.username ?? p.id}@local`,
+        username: p.username ?? undefined,
+        displayName: p.displayName,
+        status: p.status as UserProfile['status'],
+        roles: userRolesList,
+        mfaVerified: p.totpEnabled,
+        googleLinked: p.googleLinked,
+        rejectionReason: p.rejectionReason ?? undefined,
+        discordId: p.discordId ?? undefined,
+        discordVerifiedAt: p.discordVerifiedAt?.toISOString(),
+        passwordHash: p.passwordHash ?? undefined,
+        mustChangePassword: p.mustChangePassword,
+        totpEnabled: p.totpEnabled,
+        totpSecretEncrypted: p.totpSecretEncrypted ?? undefined,
+        totpRecoveryCodeHashes: p.totpRecoveryCodeHashes ?? undefined,
+      });
+    }
+
+    // 3. Load active sessions (keyed by tokenHash in memory for post-restart lookup)
+    const now = new Date();
+    const sessionRows = await this.db
+      .select()
+      .from(sessions)
+      .where(and(isNull(sessions.revokedAt), gt(sessions.expiresAt, now)));
+
+    store.sessions.clear();
+    for (const s of sessionRows) {
+      const isSuperadmin = s.activeRole === 'superadmin';
+      store.sessions.set(s.tokenHash, {
+        token: s.tokenHash,
+        userId: s.userId,
+        activeRole: s.activeRole as AllRoleCode,
+        mfaVerified: s.mfaVerified,
+        createdAtMs: s.createdAt.getTime(),
+        lastSeenAtMs: s.lastSeenAt.getTime(),
+        expiresAtMs: s.expiresAt.getTime(),
+        idleTimeoutMs: isSuperadmin ? 30 * 60 * 1000 : 2 * 60 * 60 * 1000,
+        isSeed: false,
+      });
+    }
+
+    // 4. Load forensic audit logs
+    const auditRows = await this.db
+      .select()
+      .from(auditLogs)
+      .orderBy(asc(auditLogs.seq));
+
+    const entries: ForensicAuditEntry[] = auditRows.map((a) => ({
+      seq: a.seq,
+      id: a.id,
+      occurredAt: a.occurredAt.toISOString(),
+      actorId: a.actorId,
+      actorUsername: a.actorUsername,
+      actorRole: a.actorRole as ForensicAuditEntry['actorRole'],
+      action: a.action,
+      targetId: a.targetId,
+      outcome: a.outcome as ForensicAuditEntry['outcome'],
+      ip: a.ip,
+      userAgent: a.userAgent,
+      beforeSummary: a.beforeSummary ?? null,
+      afterSummary: a.afterSummary ?? null,
+      prevHash: a.prevHash,
+      entryHash: a.entryHash,
+    }));
+    store.forensicAudit.hydrate(entries);
+  }
+
+  persistUser(user: UserProfile) {
+    if (user.id === SUPERADMIN_USER_ID || !UUID_RE.test(user.id)) return;
+    const snapshot: UserProfile = {
+      ...user,
+      roles: [...user.roles],
+      totpRecoveryCodeHashes: user.totpRecoveryCodeHashes
+        ? [...user.totpRecoveryCodeHashes]
+        : undefined,
+    };
+    this.enqueue(`user:${snapshot.id}`, async () => {
+      if (this.roleIdByCode.size === 0) {
+        await this.ensureRolesSeeded();
+      }
+      await this.db
+        .insert(profiles)
+        .values({
+          id: snapshot.id,
+          authId: snapshot.id,
+          email: snapshot.email.toLowerCase(),
+          username: snapshot.username ?? null,
+          displayName: snapshot.displayName,
+          status: snapshot.status,
+          googleLinked: snapshot.googleLinked,
+          rejectionReason: snapshot.rejectionReason ?? null,
+          passwordHash: snapshot.passwordHash ?? null,
+          mustChangePassword: Boolean(snapshot.mustChangePassword),
+          totpEnabled: Boolean(snapshot.totpEnabled),
+          totpSecretEncrypted: snapshot.totpSecretEncrypted ?? null,
+          totpRecoveryCodeHashes: snapshot.totpRecoveryCodeHashes ?? [],
+          discordId: snapshot.discordId ?? null,
+          discordVerifiedAt: snapshot.discordVerifiedAt
+            ? new Date(snapshot.discordVerifiedAt)
+            : null,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: profiles.id,
+          set: {
+            email: snapshot.email.toLowerCase(),
+            username: snapshot.username ?? null,
+            displayName: snapshot.displayName,
+            status: snapshot.status,
+            googleLinked: snapshot.googleLinked,
+            rejectionReason: snapshot.rejectionReason ?? null,
+            passwordHash: snapshot.passwordHash ?? null,
+            mustChangePassword: Boolean(snapshot.mustChangePassword),
+            totpEnabled: Boolean(snapshot.totpEnabled),
+            totpSecretEncrypted: snapshot.totpSecretEncrypted ?? null,
+            totpRecoveryCodeHashes: snapshot.totpRecoveryCodeHashes ?? [],
+            discordId: snapshot.discordId ?? null,
+            discordVerifiedAt: snapshot.discordVerifiedAt
+              ? new Date(snapshot.discordVerifiedAt)
+              : null,
+            updatedAt: new Date(),
+          },
+        });
+
+      // Sync active user_roles
+      const currentRows = await this.db
+        .select()
+        .from(userRoles)
+        .where(and(eq(userRoles.userId, snapshot.id), isNull(userRoles.revokedAt)));
+
+      const desiredRoleIds = new Set(
+        snapshot.roles
+          .map((code) => this.roleIdByCode.get(code))
+          .filter((id): id is string => Boolean(id)),
+      );
+      const currentRoleIds = new Set(currentRows.map((r) => r.roleId));
+
+      for (const row of currentRows) {
+        if (!desiredRoleIds.has(row.roleId)) {
+          await this.db
+            .update(userRoles)
+            .set({ revokedAt: new Date() })
+            .where(eq(userRoles.id, row.id));
+        }
+      }
+      for (const roleId of desiredRoleIds) {
+        if (!currentRoleIds.has(roleId)) {
+          await this.db.insert(userRoles).values({
+            userId: snapshot.id,
+            roleId,
+            grantedBy: null,
+          });
+        }
+      }
+    });
+  }
+
+  persistSession(session: SessionRecord) {
+    if (session.isSeed) return;
+    const tokenHash = session.token.length === 64 && !session.token.startsWith('sess_')
+      ? session.token
+      : hashToken(session.token);
+    const snapshot = {
+      tokenHash,
+      userId: session.userId,
+      activeRole: session.activeRole,
+      mfaVerified: session.mfaVerified,
+      lastSeenAt: new Date(session.lastSeenAtMs ?? Date.now()),
+      expiresAt: new Date(session.expiresAtMs ?? Date.now() + 12 * 60 * 60 * 1000),
+    };
+    this.enqueue(`session:${tokenHash.slice(0, 8)}`, async () => {
+      await this.db
+        .insert(sessions)
+        .values(snapshot)
+        .onConflictDoUpdate({
+          target: sessions.tokenHash,
+          set: {
+            activeRole: snapshot.activeRole,
+            mfaVerified: snapshot.mfaVerified,
+            lastSeenAt: snapshot.lastSeenAt,
+            expiresAt: snapshot.expiresAt,
+            revokedAt: null,
+          },
+        });
+    });
+  }
+
+  revokeSession(token: string) {
+    const tokenHash = token.length === 64 && !token.startsWith('sess_') ? token : hashToken(token);
+    this.enqueue(`revoke-session:${tokenHash.slice(0, 8)}`, async () => {
+      await this.db
+        .update(sessions)
+        .set({ revokedAt: new Date() })
+        .where(eq(sessions.tokenHash, tokenHash));
+    });
+  }
+
+  revokeUserSessions(userId: string) {
+    this.enqueue(`revoke-user-sessions:${userId}`, async () => {
+      await this.db
+        .update(sessions)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt)));
+    });
+  }
+
+  persistSuperadminMfa(state: SuperadminMfaState) {
+    const snapshot = {
+      totpEnabled: state.totpEnabled,
+      totpSecretEncrypted: state.totpSecretEncrypted ?? null,
+      recoveryCodeHashes: [...state.recoveryCodeHashes],
+    };
+    this.enqueue('superadmin-mfa', async () => {
+      await this.db
+        .insert(superadminMfa)
+        .values({
+          id: 'singleton',
+          ...snapshot,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: superadminMfa.id,
+          set: {
+            ...snapshot,
+            updatedAt: new Date(),
+          },
+        });
+    });
+  }
+
+  persistAuditEntry(entry: ForensicAuditEntry) {
+    const snapshot = { ...entry };
+    this.enqueue(`audit:${snapshot.seq}`, async () => {
+      await this.db
+        .insert(auditLogs)
+        .values({
+          id: snapshot.id,
+          occurredAt: new Date(snapshot.occurredAt),
+          actorId: snapshot.actorId,
+          actorUsername: snapshot.actorUsername,
+          actorRole: snapshot.actorRole,
+          action: snapshot.action,
+          targetId: snapshot.targetId,
+          outcome: snapshot.outcome,
+          ip: snapshot.ip,
+          userAgent: snapshot.userAgent,
+          beforeSummary: snapshot.beforeSummary ?? null,
+          afterSummary: snapshot.afterSummary ?? null,
+          prevHash: snapshot.prevHash,
+          entryHash: snapshot.entryHash,
+        })
+        .onConflictDoNothing({ target: auditLogs.id });
+    });
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1798785377455,
+      "tag": "0000_slimy_young_avengers",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798802487168,
+      "tag": "0001_superadmin_forensic_audit",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798802487169,
+      "tag": "0002_registration_approval",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798802487170,
+      "tag": "0003_profile_status_default",
+      "breakpoints": true
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+@import "tailwindcss";
+
+:root {
+  --color-bg: #f4f7f8;
+  --color-surface: #ffffff;
+  --color-border: #d9e2e5;
+  --color-input-border: #667d87;
+  --color-foreground: #172d36;
+  --color-muted-foreground: #475d68;
+  --color-primary: #00645c;
+  --color-primary-hover: #004d47;
+  --color-selected-fg: #00564f;
+  --color-selected-bg: #dcf5f0;
+  --color-info-fg: #184b85;
+  --color-info-bg: #eaf2ff;
+  --color-warning-fg: #784000;
+  --color-warning-bg: #fff2d6;
+  --color-success-fg: #145b37;
+  --color-success-bg: #e4f6e9;
+  --color-error-fg: #96252a;
+  --color-error-bg: #fff0ef;
+  --color-destructive: #a1252c;
+  --color-ring: #2055b2;
+}
+
+body {
+  font-family: system-ui, "Segoe UI", sans-serif;
+  background-color: var(--color-bg);
+  color: var(--color-foreground);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

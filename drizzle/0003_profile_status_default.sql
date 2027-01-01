@@ -1,0 +1,1 @@
+ALTER TABLE "app"."profiles" ALTER COLUMN "status" SET DEFAULT 'pending';

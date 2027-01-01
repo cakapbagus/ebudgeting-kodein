@@ -1,0 +1,319 @@
+openapi: 3.0.3
+info:
+  title: API Integrasi Anggaran Sekolah
+  version: 1.0.0
+  description: >-
+    Rancangan kontrak eksternal F09. Gunakan kunci integrasi sesuai lingkup sumber daya dan aksi.
+    Perubahan transaksi terbatas pada draf. Objek master dihapus secara logis.
+    Lihat api-specification.md untuk otorisasi, konflik, batas laju dan aturan bisnis.
+servers:
+  - url: /api/v1
+security:
+  - IntegrationKey: []
+components:
+  securitySchemes:
+    IntegrationKey: {type: http, scheme: bearer, bearerFormat: API key}
+  parameters:
+    Id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    Cursor: {name: cursor, in: query, schema: {type: string, minLength: 1}}
+    Limit: {name: limit, in: query, schema: {type: integer, default: 25, minimum: 1, maximum: 100}}
+    Month: {name: bulan, in: query, schema: {type: string, pattern: '^\d{4}-(0[1-9]|1[0-2])$'}}
+    Key: {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+    Version: {name: If-Match, in: header, required: true, description: ETag dari respons detail terakhir, schema: {type: string, example: '"3"'}}
+  responses:
+    Error:
+      description: Kesalahan 400, 401, 403, 404, 409, 412, 422, 428, 429 atau 5xx sesuai spesifikasi
+      headers:
+        Retry-After: {description: Detik sebelum mencoba ulang untuk 429, schema: {type: integer, minimum: 1}}
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, message, request_id]
+            properties:
+              code: {type: string}
+              message: {type: string}
+              request_id: {type: string}
+              fields: {type: object, additionalProperties: {type: string}}
+  schemas:
+    Id: &id {type: string, format: uuid}
+    Text: &text {type: string, minLength: 1, pattern: '\S'}
+    Money: &money {type: string, pattern: '^(0|[1-9][0-9]{0,18})$', example: '950000', description: Rupiah bulat dalam rentang bigint}
+    Positive: &positive {type: string, pattern: '^[1-9][0-9]{0,18}$', example: '250000'}
+    Quantity: &qty {type: string, pattern: '^(0|[1-9][0-9]{0,14})(\.[0-9]{1,3})?$'}
+    Meta: &meta
+      type: object
+      required: [id, version]
+      properties:
+        id: *id
+        version: {type: integer, minimum: 1}
+    Page: &page
+      type: object
+      required: [data, next_cursor]
+      properties:
+        next_cursor: {type: string, nullable: true}
+    Line:
+      type: object
+      additionalProperties: false
+      required: [description, qty]
+      properties:
+        description: *text
+        item_id: *id
+        qty: {type: string, pattern: '^(?!0(?:\.0+)?$)(0|[1-9][0-9]{0,14})(\.[0-9]{1,3})?$'}
+        unit_price_rp: *money
+    RequestPatch: &requestPatch
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties: &requestFields
+        title: *text
+        kind: {type: string, enum: [goods, funding, advance, reimbursement, internal_transfer, capex_goods, capex_service]}
+        destination_id: *id
+        reason: *text
+        lines: {type: array, minItems: 1, items: {$ref: '#/components/schemas/Line'}}
+    RequestCreate: &requestCreate {allOf: [*requestPatch, &requestRequired {type: object, required: [title, kind, lines]}]}
+    Request: &request {allOf: [*meta, *requestRequired, {type: object, properties: *requestFields}, &state {type: object, required: [status], properties: {status: *text}}]}
+    RefundPatch: &refundPatch
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties: &refundFields {origin_id: *id, reason: *text}
+    RefundCreate: &refundCreate {allOf: [*refundPatch, &refundRequired {type: object, required: [origin_id, reason]}]}
+    Refund: &refund {allOf: [*meta, *refundRequired, {type: object, properties: *refundFields}, *state, {type: object, properties: {expected_rp: *money}}]}
+    IncreasePatch: &increasePatch
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties: &increaseFields {amount_rp: *positive, reason: *text}
+    IncreaseCreate: &increaseCreate {allOf: [*increasePatch, &increaseRequired {type: object, required: [amount_rp, reason]}]}
+    Increase: &increase {allOf: [*meta, *increaseRequired, {type: object, properties: *increaseFields}, *state]}
+    AccountPatch: &accountPatch
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties: {label: *text, bank_ref: {type: string, minLength: 1, writeOnly: true}}
+    AccountCreate: &accountCreate {allOf: [*accountPatch, {type: object, required: [label, bank_ref]}]}
+    Account: &account
+      type: object
+      additionalProperties: false
+      required: [id, version, label, masked_ref]
+      properties: {id: *id, version: {type: integer, minimum: 1}, label: *text, masked_ref: *text}
+    ItemPatch: &itemPatch
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties: &itemFields
+        sku: *text
+        name: *text
+        kind: {type: string, enum: [consumable, fixed_asset]}
+        unit: *text
+        min_qty: *qty
+    ItemCreate: &itemCreate {allOf: [*itemPatch, &itemRequired {type: object, required: [sku, name, kind, unit, min_qty]}]}
+    Item: &item {allOf: [*meta, *itemRequired, {type: object, properties: *itemFields}]}
+    LocationPatch: &locationPatch
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties: &locationFields {code: *text, name: *text, parent_id: {type: string, format: uuid, nullable: true}}
+    LocationCreate: &locationCreate {allOf: [*locationPatch, &locationRequired {type: object, required: [code, name]}]}
+    Location: &location {allOf: [*meta, *locationRequired, {type: object, properties: *locationFields}]}
+    Budget: &budget
+      type: object
+      required: [id, month_start, balance_rp, reserved_rp, available_rp]
+      properties:
+        id: *id
+        month_start: {type: string, format: date}
+        balance_rp: &signed {type: string, pattern: '^-?(0|[1-9][0-9]{0,18})$'}
+        reserved_rp: *money
+        available_rp: *signed
+    Balance: &balance {type: object, required: [id, balance_rp, reserved_rp], properties: {id: *id, balance_rp: *signed, reserved_rp: *money}}
+    Journal: &journal
+      type: object
+      required: [id, posted_on, lines]
+      properties:
+        id: *id
+        posted_on: {type: string, format: date}
+        lines:
+          type: array
+          minItems: 2
+          items: {type: object, required: [ledger_id, debit_rp, credit_rp], properties: {ledger_id: *id, debit_rp: *money, credit_rp: *money}}
+    Stock: &stock {type: object, required: [id, item_id, location_id, on_hand, reserved], properties: {id: *id, item_id: *id, location_id: *id, on_hand: *qty, reserved: *qty}}
+paths:
+  /pengajuan:
+    get:
+      operationId: listRequests
+      parameters: &list [{$ref: '#/components/parameters/Cursor'}, {$ref: '#/components/parameters/Limit'}]
+      responses:
+        '200': {description: Daftar pengajuan, content: {application/json: {schema: {allOf: [*page, {type: object, properties: {data: {type: array, items: *request}}}]}}}}
+        default: &error {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createRequest
+      parameters: &create [{$ref: '#/components/parameters/Key'}]
+      requestBody: {required: true, content: {application/json: {schema: *requestCreate}}}
+      responses:
+        '201': &requestResult {description: Pengajuan, headers: &etag {ETag: {schema: {type: string}}}, content: {application/json: {schema: *request}}}
+        default: *error
+  /pengajuan/{id}:
+    parameters: &path [{$ref: '#/components/parameters/Id'}]
+    get: {operationId: getRequest, responses: {'200': *requestResult, default: *error}}
+    patch:
+      operationId: updateRequest
+      parameters: &change [{$ref: '#/components/parameters/Version'}, {$ref: '#/components/parameters/Key'}]
+      requestBody: {required: true, content: {application/json: {schema: *requestPatch}}}
+      responses: {'200': *requestResult, default: *error}
+    delete: {operationId: deleteRequest, parameters: *change, responses: &removed {'204': {description: Dihapus secara logis}, default: *error}}
+  /refund:
+    get:
+      operationId: listRefunds
+      parameters: *list
+      responses:
+        '200': {description: Daftar refund, content: {application/json: {schema: {allOf: [*page, {type: object, properties: {data: {type: array, items: *refund}}}]}}}}
+        default: *error
+    post:
+      operationId: createRefund
+      parameters: *create
+      requestBody: {required: true, content: {application/json: {schema: *refundCreate}}}
+      responses:
+        '201': &refundResult {description: Refund, headers: *etag, content: {application/json: {schema: *refund}}}
+        default: *error
+  /refund/{id}:
+    parameters: *path
+    get: {operationId: getRefund, responses: {'200': *refundResult, default: *error}}
+    patch:
+      operationId: updateRefund
+      parameters: *change
+      requestBody: {required: true, content: {application/json: {schema: *refundPatch}}}
+      responses: {'200': *refundResult, default: *error}
+    delete: {operationId: deleteRefund, parameters: *change, responses: *removed}
+  /tambahan-anggaran:
+    get:
+      operationId: listIncreases
+      parameters: *list
+      responses:
+        '200': {description: Daftar tambahan, content: {application/json: {schema: {allOf: [*page, {type: object, properties: {data: {type: array, items: *increase}}}]}}}}
+        default: *error
+    post:
+      operationId: createIncrease
+      parameters: *create
+      requestBody: {required: true, content: {application/json: {schema: *increaseCreate}}}
+      responses:
+        '201': &increaseResult {description: Tambahan anggaran, headers: *etag, content: {application/json: {schema: *increase}}}
+        default: *error
+  /tambahan-anggaran/{id}:
+    parameters: *path
+    get: {operationId: getIncrease, responses: {'200': *increaseResult, default: *error}}
+    patch:
+      operationId: updateIncrease
+      parameters: *change
+      requestBody: {required: true, content: {application/json: {schema: *increasePatch}}}
+      responses: {'200': *increaseResult, default: *error}
+    delete: {operationId: deleteIncrease, parameters: *change, responses: *removed}
+  /rekening:
+    get:
+      operationId: listAccounts
+      parameters: *list
+      responses:
+        '200': {description: Rekening tersamarkan, content: {application/json: {schema: {allOf: [*page, {type: object, properties: {data: {type: array, items: *account}}}]}}}}
+        default: *error
+    post:
+      operationId: createAccount
+      parameters: *create
+      requestBody: {required: true, content: {application/json: {schema: *accountCreate}}}
+      responses:
+        '201': &accountResult {description: Rekening tersamarkan, headers: *etag, content: {application/json: {schema: *account}}}
+        default: *error
+  /rekening/{id}:
+    parameters: *path
+    get: {operationId: getAccount, responses: {'200': *accountResult, default: *error}}
+    patch:
+      operationId: updateAccount
+      parameters: *change
+      requestBody: {required: true, content: {application/json: {schema: *accountPatch}}}
+      responses: {'200': *accountResult, default: *error}
+    delete: {operationId: deleteAccount, parameters: *change, responses: *removed}
+  /barang:
+    get:
+      operationId: listItems
+      parameters: *list
+      responses:
+        '200': {description: Daftar barang, content: {application/json: {schema: {allOf: [*page, {type: object, properties: {data: {type: array, items: *item}}}]}}}}
+        default: *error
+    post:
+      operationId: createItem
+      parameters: *create
+      requestBody: {required: true, content: {application/json: {schema: *itemCreate}}}
+      responses:
+        '201': &itemResult {description: Barang, headers: *etag, content: {application/json: {schema: *item}}}
+        default: *error
+  /barang/{id}:
+    parameters: *path
+    get: {operationId: getItem, responses: {'200': *itemResult, default: *error}}
+    patch:
+      operationId: updateItem
+      parameters: *change
+      requestBody: {required: true, content: {application/json: {schema: *itemPatch}}}
+      responses: {'200': *itemResult, default: *error}
+    delete: {operationId: deleteItem, parameters: *change, responses: *removed}
+  /lokasi:
+    get:
+      operationId: listLocations
+      parameters: *list
+      responses:
+        '200': {description: Daftar lokasi, content: {application/json: {schema: {allOf: [*page, {type: object, properties: {data: {type: array, items: *location}}}]}}}}
+        default: *error
+    post:
+      operationId: createLocation
+      parameters: *create
+      requestBody: {required: true, content: {application/json: {schema: *locationCreate}}}
+      responses:
+        '201': &locationResult {description: Lokasi, headers: *etag, content: {application/json: {schema: *location}}}
+        default: *error
+  /lokasi/{id}:
+    parameters: *path
+    get: {operationId: getLocation, responses: {'200': *locationResult, default: *error}}
+    patch:
+      operationId: updateLocation
+      parameters: *change
+      requestBody: {required: true, content: {application/json: {schema: *locationPatch}}}
+      responses: {'200': *locationResult, default: *error}
+    delete: {operationId: deleteLocation, parameters: *change, responses: *removed}
+  /anggaran:
+    get:
+      operationId: listBudgets
+      parameters: &monthly [{$ref: '#/components/parameters/Cursor'}, {$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Month'}]
+      responses:
+        '200': {description: Periode anggaran, content: {application/json: {schema: {allOf: [*page, {type: object, properties: {data: {type: array, items: *budget}}}]}}}}
+        default: *error
+  /anggaran/{id}:
+    parameters: *path
+    get: {operationId: getBudget, responses: {'200': {description: Anggaran, content: {application/json: {schema: *budget}}}, default: *error}}
+  /saldo:
+    get:
+      operationId: listBalances
+      parameters: *list
+      responses:
+        '200': {description: Saldo per rekening, content: {application/json: {schema: {allOf: [*page, {type: object, properties: {data: {type: array, items: *balance}}}]}}}}
+        default: *error
+  /saldo/{id}:
+    parameters: *path
+    get: {operationId: getBalance, responses: {'200': {description: Saldo berdasarkan ID rekening, content: {application/json: {schema: *balance}}}, default: *error}}
+  /jurnal:
+    get:
+      operationId: listJournals
+      parameters: *monthly
+      responses:
+        '200': {description: Jurnal, content: {application/json: {schema: {allOf: [*page, {type: object, properties: {data: {type: array, items: *journal}}}]}}}}
+        default: *error
+  /jurnal/{id}:
+    parameters: *path
+    get: {operationId: getJournal, responses: {'200': {description: Jurnal, content: {application/json: {schema: *journal}}}, default: *error}}
+  /stok:
+    get:
+      operationId: listStock
+      parameters: *list
+      responses:
+        '200': {description: Posisi stok, content: {application/json: {schema: {allOf: [*page, {type: object, properties: {data: {type: array, items: *stock}}}]}}}}
+        default: *error
+  /stok/{id}:
+    parameters: *path
+    get: {operationId: getStock, responses: {'200': {description: Posisi stok per barang dan lokasi, content: {application/json: {schema: *stock}}}, default: *error}}
