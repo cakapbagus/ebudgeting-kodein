@@ -130,6 +130,7 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
+        signal: AbortSignal.timeout(15_000),
         body: JSON.stringify({ identifier, password, website: honeypot }),
       });
       const data = await res.json();
@@ -138,8 +139,12 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
         return;
       }
       await onAuthenticated();
-    } catch {
-      setError('Tidak dapat terhubung ke server.');
+    } catch (error) {
+      setError(
+        error instanceof DOMException && error.name === 'TimeoutError'
+          ? 'Server terlalu lama merespons. Silakan coba lagi.'
+          : 'Tidak dapat terhubung ke server.',
+      );
     } finally {
       setLoading(false);
     }
