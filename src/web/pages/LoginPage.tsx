@@ -399,7 +399,7 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
           </div>
           <h1 className="text-xl font-bold text-[#172D36]">
             {needsTotpSetup
-              ? 'Aktivasi MFA Superadmin'
+              ? 'Aktivasi MFA Akun Istimewa'
               : needsTotpVerify
                 ? 'Verifikasi Kode TOTP'
                 : needsPasswordChange
@@ -408,7 +408,7 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
           </h1>
           <p className="text-sm text-[#52656D]">
             {needsTotpSetup
-              ? 'MFA (TOTP) wajib diaktifkan saat pertama kali masuk sebagai superadmin.'
+              ? 'MFA (TOTP) wajib diaktifkan saat pertama kali masuk untuk peran istimewa (Finance, Kepsek, Yayasan, Admin, Superadmin).'
               : needsTotpVerify
                 ? 'Masukkan 6 digit kode dari aplikasi authenticator atau recovery code.'
                 : needsPasswordChange

@@ -1,4 +1,26 @@
+import { hasRolePermission, type RoleCode } from '@shared/permissions';
 import { useEffect, useState } from 'react';
+import { apiJson, formatRupiah } from '../lib/format';
+
+interface DelegationRow {
+  id: string;
+  grantor_name: string;
+  grantor_role: string;
+  delegate_name: string;
+  permission: string;
+  limit_rp: number | null;
+  reason: string;
+  starts_at: string;
+  ends_at: string;
+  revoked_at: string | null;
+}
+
+interface DelegationCandidate {
+  id: string;
+  display_name: string;
+  email: string;
+  roles: string[];
+}
 
 interface AccountProfile {
   id: string;
@@ -10,6 +32,8 @@ interface AccountProfile {
   google_linked: boolean;
   google_manageable: boolean;
   google_can_unlink: boolean;
+  discord_linked?: boolean;
+  discord_id?: string | null;
   mfa_verified: boolean;
 }
 
@@ -25,6 +49,25 @@ export function AccountPage() {
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleError, setGoogleError] = useState('');
   const [googleMessage, setGoogleMessage] = useState('');
+  const [delegations, setDelegations] = useState<DelegationRow[]>([]);
+  const [candidates, setCandidates] = useState<DelegationCandidate[]>([]);
+  const [delegateId, setDelegateId] = useState('');
+  const [delPermission, setDelPermission] = useState('operating.approve.school');
+  const [delLimitRp, setDelLimitRp] = useState('');
+  const [delStartsAt, setDelStartsAt] = useState(() => new Date().toISOString().slice(0, 16));
+  const [delEndsAt, setDelEndsAt] = useState(() =>
+    new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 16),
+  );
+  const [delReason, setDelReason] = useState('');
+  const [delMsg, setDelMsg] = useState('');
+  const [discordIdInput, setDiscordIdInput] = useState('');
+  const [discordMsg, setDiscordMsg] = useState('');
+  const [autoAllowed, setAutoAllowed] = useState(false);
+  const [autoTech, setAutoTech] = useState(false);
+  const [autoApproval, setAutoApproval] = useState(false);
+  const [autoMsg, setAutoMsg] = useState('');
+  const [pushCount, setPushCount] = useState(0);
+  const [pushMsg, setPushMsg] = useState('');
 
   async function loadAccount() {
     const res = await fetch('/api/app/akun', { credentials: 'include' });
@@ -32,6 +75,35 @@ export function AccountPage() {
       const data = (await res.json()) as AccountProfile;
       setProfile(data);
       setUsername(data.username ?? '');
+      setDiscordIdInput(data.discord_id ?? '');
+    }
+    const delRes = await fetch('/api/app/delegasi', { credentials: 'include' });
+    if (delRes.ok) {
+      const delData = (await delRes.json()) as {
+        items: DelegationRow[];
+        candidates: DelegationCandidate[];
+      };
+      setDelegations(delData.items ?? []);
+      setCandidates(delData.candidates ?? []);
+      if (!delegateId && delData.candidates?.[0]) {
+        setDelegateId(delData.candidates[0].id);
+      }
+    }
+    const autoRes = await fetch('/api/app/akun/otomatisasi', { credentials: 'include' });
+    if (autoRes.ok) {
+      const a = (await autoRes.json()) as {
+        allowed: boolean;
+        technical_enabled: boolean;
+        approval_enabled: boolean;
+      };
+      setAutoAllowed(a.allowed);
+      setAutoTech(a.technical_enabled);
+      setAutoApproval(a.approval_enabled);
+    }
+    const pushRes = await fetch('/api/app/notifikasi/push', { credentials: 'include' });
+    if (pushRes.ok) {
+      const p = (await pushRes.json()) as { subscriptions: unknown[] };
+      setPushCount(p.subscriptions?.length ?? 0);
     }
   }
 
@@ -149,6 +221,18 @@ export function AccountPage() {
           <span className="min-w-0 break-all text-right font-mono text-[#172D36]">{profile.email}</span>
         </div>
         <div className="flex justify-between">
+          <span className="text-[#52656D]">Status MFA (T14)</span>
+          <span
+            className={`text-xs font-medium px-2 py-0.5 rounded ${
+              profile.mfa_verified
+                ? 'bg-emerald-50 text-emerald-700'
+                : 'bg-amber-50 text-amber-800'
+            }`}
+          >
+            {profile.mfa_verified ? 'Terverifikasi' : 'Belum terverifikasi'}
+          </span>
+        </div>
+        <div className="flex justify-between">
           <span className="text-[#52656D]">Google SSO</span>
           <span
             className={`text-xs font-medium px-2 py-0.5 rounded ${
@@ -221,6 +305,313 @@ export function AccountPage() {
           </button>
         </div>
       </form>
+
+      {hasRolePermission(profile.active_role as RoleCode, 'delegation.manage') && (
+        <section className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-4">
+          <div>
+            <h2 className="text-sm font-semibold text-[#172D36]">Delegasi Sementara Saat Cuti (D14)</h2>
+            <p className="text-xs text-[#52656D]">
+              Tetapkan penerima berwenang, batas nominal, dan periode aktif. Hak berakhir otomatis saat periode selesai.
+            </p>
+          </div>
+          {delMsg && (
+            <div className="rounded-lg border border-[#D8E2E7] bg-[#F4F7F8] px-3 py-2 text-xs text-[#172D36]">
+              {delMsg}
+            </div>
+          )}
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setDelMsg('');
+              try {
+                await apiJson('/api/app/delegasi', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    delegate_id: delegateId,
+                    permission: delPermission,
+                    limit_rp: delLimitRp.trim() ? String(Math.round(Number(delLimitRp))) : undefined,
+                    starts_at: new Date(delStartsAt).toISOString(),
+                    ends_at: new Date(delEndsAt).toISOString(),
+                    reason: delReason.trim(),
+                  }),
+                });
+                setDelMsg('Delegasi berhasil dibuat.');
+                setDelReason('');
+                await loadAccount();
+              } catch (err) {
+                setDelMsg((err as Error).message);
+              }
+            }}
+            className="grid gap-3 sm:grid-cols-2 text-xs"
+          >
+            <label>
+              Penerima delegasi
+              <select
+                value={delegateId}
+                onChange={(e) => setDelegateId(e.target.value)}
+                required
+                className="mt-1 min-h-10 w-full rounded-lg border border-[#C6D5DC] px-2.5 text-sm"
+              >
+                {candidates.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.display_name} ({c.roles.join(', ')})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Izin yang didelegasikan
+              <select
+                value={delPermission}
+                onChange={(e) => setDelPermission(e.target.value)}
+                className="mt-1 min-h-10 w-full rounded-lg border border-[#C6D5DC] px-2.5 text-sm"
+              >
+                <option value="operating.approve.school">Persetujuan Operasional Sekolah</option>
+                <option value="operating.approve.foundation">Persetujuan Operasional Yayasan</option>
+                <option value="goods.technical.review">Pemeriksaan Teknis Sarpras</option>
+                <option value="capex.approve">Persetujuan Belanja Modal (CapEx)</option>
+                <option value="receipt.exception.approve">Pengecualian Nota Mikro</option>
+              </select>
+            </label>
+            <label>
+              Batas nominal Rp (opsional)
+              <input
+                type="number"
+                min={0}
+                value={delLimitRp}
+                onChange={(e) => setDelLimitRp(e.target.value)}
+                placeholder="Kosongkan jika tanpa batas"
+                className="mt-1 min-h-10 w-full rounded-lg border border-[#C6D5DC] px-2.5 text-sm"
+              />
+            </label>
+            <label>
+              Alasan delegasi (wajib)
+              <input
+                type="text"
+                required
+                value={delReason}
+                onChange={(e) => setDelReason(e.target.value)}
+                placeholder="Mis. Cuti tahunan"
+                className="mt-1 min-h-10 w-full rounded-lg border border-[#C6D5DC] px-2.5 text-sm"
+              />
+            </label>
+            <label>
+              Mulai
+              <input
+                type="datetime-local"
+                required
+                value={delStartsAt}
+                onChange={(e) => setDelStartsAt(e.target.value)}
+                className="mt-1 min-h-10 w-full rounded-lg border border-[#C6D5DC] px-2.5 text-sm"
+              />
+            </label>
+            <label>
+              Berakhir
+              <input
+                type="datetime-local"
+                required
+                value={delEndsAt}
+                onChange={(e) => setDelEndsAt(e.target.value)}
+                className="mt-1 min-h-10 w-full rounded-lg border border-[#C6D5DC] px-2.5 text-sm"
+              />
+            </label>
+            <div className="sm:col-span-2">
+              <button
+                type="submit"
+                className="min-h-10 rounded-lg bg-[#00645C] px-4 text-sm font-medium text-white hover:bg-[#004F48]"
+              >
+                Aktifkan Delegasi
+              </button>
+            </div>
+          </form>
+
+          {delegations.length > 0 && (
+            <div className="space-y-2 border-t border-[#D8E2E7] pt-3">
+              <h3 className="text-xs font-semibold text-[#52656D]">Riwayat Delegasi</h3>
+              {delegations.map((d) => (
+                <div
+                  key={d.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#F4F7F8] p-2.5 text-xs"
+                >
+                  <div>
+                    <p className="font-medium text-[#172D36]">
+                      {d.grantor_name} → {d.delegate_name} ({d.permission})
+                    </p>
+                    <p className="text-[#52656D]">
+                      {d.reason} • Batas: {d.limit_rp ? formatRupiah(d.limit_rp) : 'Tanpa batas'} •{' '}
+                      {d.revoked_at ? 'Dicabut' : `s/d ${d.ends_at.slice(0, 10)}`}
+                    </p>
+                  </div>
+                  {!d.revoked_at && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await fetch(`/api/app/delegasi/${d.id}`, {
+                          method: 'DELETE',
+                          credentials: 'include',
+                        });
+                        setDelMsg('Delegasi dicabut.');
+                        await loadAccount();
+                      }}
+                      className="rounded border border-[#96252A] px-2.5 py-1 text-xs font-medium text-[#96252A] hover:bg-red-50"
+                    >
+                      Cabut
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {autoAllowed && (
+        <section className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-3">
+          <h2 className="text-sm font-semibold text-[#172D36]">
+            Persetujuan Otomatis Pengajuan Berulang (F07/D5)
+          </h2>
+          <p className="text-xs text-[#52656D]">
+            Hanya berlaku untuk templat berulang yang sudah disahkan, nominal/rekening tidak berubah, pagu cukup, dan lolos pemeriksaan anti-splitting 7 hari.
+          </p>
+          {autoMsg && <p className="text-xs text-emerald-800">{autoMsg}</p>}
+          <div className="space-y-2 text-sm">
+            {profile.active_role === 'sarpras' && (
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={autoTech}
+                  onChange={async (e) => {
+                    const next = e.target.checked;
+                    setAutoTech(next);
+                    await apiJson('/api/app/akun/otomatisasi', {
+                      method: 'PATCH',
+                      body: JSON.stringify({ technical_enabled: next }),
+                    });
+                    setAutoMsg('Pengaturan otomatisasi tahap teknis diperbarui.');
+                  }}
+                />
+                Aktifkan pemeriksaan teknis otomatis untuk templat berulang
+              </label>
+            )}
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={autoApproval}
+                onChange={async (e) => {
+                  const next = e.target.checked;
+                  setAutoApproval(next);
+                  await apiJson('/api/app/akun/otomatisasi', {
+                    method: 'PATCH',
+                    body: JSON.stringify({ approval_enabled: next }),
+                  });
+                  setAutoMsg('Pengaturan persetujuan otomatis diperbarui.');
+                }}
+              />
+              Aktifkan persetujuan otomatis tahap keputusan untuk peran aktif
+            </label>
+          </div>
+        </section>
+      )}
+
+      <section className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-3">
+        <h2 className="text-sm font-semibold text-[#172D36]">Notifikasi Discord DM (F11)</h2>
+        <p className="text-xs text-[#52656D]">
+          Tautkan Discord User ID Anda untuk menerima pemberitahuan status pengajuan satu arah lewat DM.
+        </p>
+        {discordMsg && <p className="text-xs text-[#172D36]">{discordMsg}</p>}
+        <div className="flex flex-wrap gap-2">
+          <input
+            type="text"
+            value={discordIdInput}
+            onChange={(e) => setDiscordIdInput(e.target.value)}
+            placeholder="Discord User ID (17–22 digit)"
+            className="flex-1 min-h-10 rounded-lg border border-[#C6D5DC] px-3 text-sm"
+          />
+          <button
+            type="button"
+            onClick={async () => {
+              setDiscordMsg('');
+              try {
+                await apiJson('/api/app/akun/discord', {
+                  method: 'POST',
+                  body: JSON.stringify({ discord_id: discordIdInput }),
+                });
+                setDiscordMsg('Akun Discord berhasil ditautkan.');
+                await loadAccount();
+              } catch (err) {
+                setDiscordMsg((err as Error).message);
+              }
+            }}
+            className="min-h-10 rounded-lg bg-[#00645C] px-4 text-sm font-medium text-white hover:bg-[#004F48]"
+          >
+            Tautkan Discord
+          </button>
+          {profile.discord_linked && (
+            <button
+              type="button"
+              onClick={async () => {
+                await apiJson('/api/app/akun/discord', { method: 'DELETE' });
+                setDiscordMsg('Tautan Discord dilepas.');
+                await loadAccount();
+              }}
+              className="min-h-10 rounded-lg border border-[#96252A] px-3 text-sm font-medium text-[#96252A]"
+            >
+              Putus Tautan
+            </button>
+          )}
+        </div>
+      </section>
+
+      <section className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-3">
+        <h2 className="text-sm font-semibold text-[#172D36]">Notifikasi Perangkat / Web Push (F10)</h2>
+        <p className="text-xs text-[#52656D]">
+          Perangkat terdaftar: <strong>{pushCount}</strong>. Pada iPhone/iPad, tambahkan aplikasi ke Layar Utama terlebih dahulu lalu buka dari Layar Utama sebelum mengaktifkan notifikasi.
+        </p>
+        {pushMsg && <p className="text-xs text-[#172D36]">{pushMsg}</p>}
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={async () => {
+              setPushMsg('');
+              if (typeof Notification === 'undefined') {
+                setPushMsg('Browser ini tidak mendukung Web Push.');
+                return;
+              }
+              const perm = await Notification.requestPermission();
+              if (perm !== 'granted') {
+                setPushMsg('Izin notifikasi ditolak. Pusat notifikasi di aplikasi tetap aktif.');
+                return;
+              }
+              await apiJson('/api/app/notifikasi/push', {
+                method: 'POST',
+                body: JSON.stringify({
+                  endpoint: `browser://${window.location.origin}/${crypto.randomUUID()}`,
+                  p256dh: 'local-browser-key',
+                  auth: 'local-browser-auth',
+                }),
+              });
+              setPushMsg('Notifikasi perangkat diaktifkan.');
+              await loadAccount();
+            }}
+            className="min-h-10 rounded-lg bg-[#00645C] px-4 text-sm font-medium text-white hover:bg-[#004F48]"
+          >
+            Aktifkan Notifikasi
+          </button>
+          {pushCount > 0 && (
+            <button
+              type="button"
+              onClick={async () => {
+                await apiJson('/api/app/notifikasi/push', { method: 'DELETE', body: JSON.stringify({}) });
+                setPushMsg('Notifikasi perangkat dinonaktifkan.');
+                await loadAccount();
+              }}
+              className="min-h-10 rounded-lg border border-[#C6D5DC] px-4 text-sm font-medium text-[#172D36]"
+            >
+              Nonaktifkan Notifikasi
+            </button>
+          )}
+        </div>
+      </section>
     </div>
   );
 }

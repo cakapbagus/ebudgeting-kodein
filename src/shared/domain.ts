@@ -1,4 +1,4 @@
-import type { RoleCode } from './permissions';
+import type { PermissionCode, RoleCode } from './permissions';
 
 export const REQUEST_KINDS = [
   'goods',
@@ -13,6 +13,37 @@ export const REQUEST_KINDS = [
 ] as const;
 
 export type RequestKind = (typeof REQUEST_KINDS)[number];
+
+export const REQUEST_KIND_CREATE_PERMISSION: Record<RequestKind, PermissionCode> = {
+  goods: 'request.goods.create',
+  funding: 'request.funds.create',
+  advance: 'request.funds.create',
+  reimbursement: 'request.funds.create',
+  internal_transfer: 'request.funds.create',
+  capex_goods: 'request.capex.create',
+  capex_service: 'request.capex.create',
+  refund: 'refund.submit',
+  budget_increase: 'budget.increase.request',
+};
+
+/**
+ * T8: Kalender bisnis Asia/Jakarta (WIB = UTC+7).
+ */
+export function todayWibYmd(now: Date = new Date()): string {
+  const wibMs = now.getTime() + 7 * 60 * 60 * 1000;
+  return new Date(wibMs).toISOString().slice(0, 10);
+}
+
+export function currentWibMonthStart(now: Date = new Date()): string {
+  return `${todayWibYmd(now).slice(0, 7)}-01`;
+}
+
+export function previousMonthStart(monthStart: string): string {
+  const [y, m] = monthStart.split('-').map(Number);
+  if (!y || !m) return monthStart;
+  const d = new Date(Date.UTC(y, m - 2, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-01`;
+}
 
 export const REQUEST_STATUSES = [
   'draft',

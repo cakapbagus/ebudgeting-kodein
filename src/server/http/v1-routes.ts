@@ -1,6 +1,18 @@
 import { createHash } from 'node:crypto';
+import type { RequestKind } from '../../shared/domain.js';
 import { type Context, Hono } from 'hono';
-import type { ApiKeyManager, ApiKeyRecord } from '../modules/api-keys';
+import type { ApiKeyManager, ApiKeyRecord } from '../modules/api-keys.js';
+import type { FinanceService } from '../modules/finance.js';
+import type { InventoryRefundService } from '../modules/inventory-refund.js';
+import type { ReconciliationService } from '../modules/reconciliation.js';
+import type { RequestService } from '../modules/requests.js';
+
+export interface V1LiveServices {
+  requests?: RequestService;
+  finance?: FinanceService;
+  inventory?: InventoryRefundService;
+  reconciliation?: ReconciliationService;
+}
 
 const CRUD_RESOURCES = [
   'pengajuan',
@@ -23,7 +35,7 @@ interface StoredDoc {
   data: Record<string, unknown>;
 }
 
-export function createV1Routes(keyManager: ApiKeyManager) {
+export function createV1Routes(keyManager: ApiKeyManager, live?: V1LiveServices) {
   const router = new Hono<V1Env>();
   const store = new Map<string, Map<string, StoredDoc>>();
   const idempotency = new Map<
@@ -35,18 +47,63 @@ export function createV1Routes(keyManager: ApiKeyManager) {
     store.set(res, new Map());
   }
 
-  // Seed read-only sample projections
-  store.get('anggaran')?.set('00000000-0000-4000-8000-000000000001', {
-    id: '00000000-0000-4000-8000-000000000001',
-    version: 1,
-    data: {
+  // Fallback sample projection when live finance service is not attached
+  if (!live?.finance) {
+    store.get('anggaran')?.set('00000000-0000-4000-8000-000000000001', {
       id: '00000000-0000-4000-8000-000000000001',
-      month_start: '2027-01-01',
-      balance_rp: '10000000',
-      reserved_rp: '0',
-      available_rp: '10000000',
-    },
-  });
+      version: 1,
+      data: {
+        id: '00000000-0000-4000-8000-000000000001',
+        month_start: '2027-01-01',
+        balance_rp: '10000000',
+        reserved_rp: '0',
+        available_rp: '10000000',
+      },
+    });
+  }
+
+  function readLiveCollection(resource: (typeof READ_ONLY_RESOURCES)[number]): Record<string, unknown>[] | null {
+    if (resource === 'anggaran' && live?.finance) {
+      return [...live.finance.periods.values()].map((p) => ({
+        id: p.monthStart,
+        month_start: p.monthStart,
+        state: p.state,
+        balance_rp: p.bookBalanceRp.toString(),
+        reserved_rp: p.heldRp.toString(),
+        available_rp: live.finance!.getAvailableBudget(p.monthStart).toString(),
+      }));
+    }
+    if (resource === 'saldo' && live?.finance) {
+      return [...live.finance.accounts.values()].map((a) => ({
+        id: a.id,
+        code: a.code,
+        kind: a.kind,
+        label: a.label,
+        balance_rp: a.balanceRp.toString(),
+        reserved_rp: a.reservedRp.toString(),
+      }));
+    }
+    if (resource === 'jurnal' && live?.reconciliation) {
+      return [...live.reconciliation.journals.values()].map((j) => ({
+        id: j.id,
+        period_month_start: j.periodMonthStart,
+        posted_on: j.postedOn,
+        kind: j.kind,
+        corrects_id: j.correctsId ?? null,
+        reason: j.reason ?? null,
+      }));
+    }
+    if (resource === 'stok' && live?.inventory) {
+      return [...live.inventory.balances.values()].map((b) => ({
+        id: b.key,
+        item_id: b.itemId,
+        location_id: b.locationId,
+        on_hand: b.onHand,
+        reserved: b.reserved,
+      }));
+    }
+    return null;
+  }
 
   router.use('*', async (c, next) => {
     const auth = c.req.header('authorization');
@@ -95,13 +152,30 @@ export function createV1Routes(keyManager: ApiKeyManager) {
     router.get(`/${resource}`, (c) => {
       const denied = requireScope(c, `${resource}:read`);
       if (denied) return denied;
-      const items = [...(store.get(resource)?.values() ?? [])].map((d) => d.data);
+      const liveItems = readLiveCollection(resource);
+      const items = liveItems ?? [...(store.get(resource)?.values() ?? [])].map((d) => d.data);
       return c.json({ data: items, next_cursor: null }, 200);
     });
     router.get(`/${resource}/:id`, (c) => {
       const denied = requireScope(c, `${resource}:read`);
       if (denied) return denied;
-      const doc = store.get(resource)?.get(c.req.param('id') ?? '');
+      const targetId = c.req.param('id') ?? '';
+      const liveItems = readLiveCollection(resource);
+      if (liveItems) {
+        const found = liveItems.find((i) => i.id === targetId);
+        if (!found) {
+          return c.json(
+            {
+              code: 'NOT_FOUND',
+              message: 'Data tidak ditemukan.',
+              request_id: c.res.headers.get('X-Request-Id') ?? '',
+            },
+            404,
+          );
+        }
+        return c.json(found, 200);
+      }
+      const doc = store.get(resource)?.get(targetId);
       if (!doc)
         return c.json(
           {
@@ -174,6 +248,24 @@ export function createV1Routes(keyManager: ApiKeyManager) {
           422,
         );
       }
+      // F04: Larangan rekening Sarpras pada Belanja Modal (CapEx) termasuk melalui API eksternal
+      if (
+        resource === 'pengajuan' &&
+        (body.kind === 'capex_goods' || body.kind === 'capex_service') &&
+        (String(body.source_account_kind ?? '').toLowerCase() === 'sarpras' ||
+          String(body.source_account_id ?? '').toLowerCase().includes('sarpras') ||
+          String(body.destination_account_kind ?? '').toLowerCase() === 'sarpras' ||
+          String(body.destination_account_id ?? '').toLowerCase().includes('sarpras'))
+      ) {
+        return c.json(
+          {
+            code: 'CAPEX_ACCOUNT_FORBIDDEN',
+            message: 'Rekening Sarpras dilarang digunakan untuk Belanja Modal (CapEx).',
+            request_id: reqId,
+          },
+          422,
+        );
+      }
 
       const key = c.get('apiKey');
       const opKey = `${key.id}:POST:${resource}:${idemKey}`;
@@ -211,6 +303,60 @@ export function createV1Routes(keyManager: ApiKeyManager) {
         status: TX_RESOURCES.has(resource) ? 'draft' : undefined,
         data: responseData,
       });
+
+      // Mirror ke modul bisnis aktif agar perubahan lewat /api/v1 terlihat di website (F09)
+      if (resource === 'pengajuan' && live?.requests && typeof body.title === 'string') {
+        const rawLines = Array.isArray(body.lines) ? (body.lines as Array<Record<string, unknown>>) : [];
+        const mirroredLines =
+          rawLines.length > 0
+            ? rawLines.map((l, idx) => {
+                const qty = Math.max(1, Number(l.requested_qty ?? l.qty ?? 1) || 1);
+                const price = BigInt(Math.max(0, Math.round(Number(l.unit_price_rp ?? 0) || 0)));
+                return {
+                  lineNo: idx + 1,
+                  description: String(l.description ?? body.title),
+                  requestedQty: qty,
+                  allocatedQty: 0,
+                  buyQty: qty,
+                  unitPriceRp: price,
+                  subtotalRp: BigInt(qty) * price,
+                };
+              })
+            : [];
+        live.requests.requests.set(id, {
+          id,
+          kind: (typeof body.kind === 'string' ? body.kind : 'goods') as RequestKind,
+          applicantId: `api-key:${key.id}`,
+          applicantRole: 'staff',
+          title: body.title,
+          urgent: Boolean(body.urgent),
+          status: 'draft',
+          revision: 1,
+          version: 1,
+          totalRp: mirroredLines.reduce((s, l) => s + l.subtotalRp, 0n),
+          lines: mirroredLines,
+          attachmentIds: [],
+          antiSplitFlagged: false,
+          decisions: [],
+          statusEvents: [],
+          revisionHistory: [],
+        });
+      } else if (resource === 'barang' && live?.inventory && typeof body.code === 'string') {
+        live.inventory.registerItem({
+          code: body.code,
+          name: String(body.name ?? body.code),
+          category: String(body.category ?? 'Umum'),
+          unit: String(body.unit ?? 'unit'),
+          kind: body.kind === 'asset' ? 'asset' : 'consumable',
+          minStock: Number(body.min_stock ?? 0) || 0,
+        });
+      } else if (resource === 'lokasi' && live?.inventory && typeof body.code === 'string') {
+        live.inventory.registerLocation({
+          code: body.code,
+          name: String(body.name ?? body.code),
+          kind: body.kind === 'room' ? 'room' : 'warehouse',
+        });
+      }
 
       const etag = '"1"';
       c.header('ETag', etag);

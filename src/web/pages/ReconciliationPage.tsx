@@ -22,11 +22,42 @@ interface ReconciliationData {
 export function ReconciliationPage() {
   const qc = useQueryClient();
   const [selectedPeriod, setSelectedPeriod] = useState('');
+  const [jPeriod, setJPeriod] = useState('2027-01-01');
+  const [jKind, setJKind] = useState<'standard' | 'correction'>('standard');
+  const [jCorrectsId, setJCorrectsId] = useState('');
+  const [jReason, setJReason] = useState('');
+  const [jDebitCode, setJDebitCode] = useState('5101-OPS');
+  const [jCreditCode, setJCreditCode] = useState('1101-KAS');
+  const [jAmount, setJAmount] = useState('');
   const [feedback, setFeedback] = useState('');
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['reconciliation'],
     queryFn: () => apiJson<ReconciliationData>('/api/app/rekonsiliasi'),
+  });
+
+  const journalMutation = useMutation({
+    mutationFn: () =>
+      apiJson('/api/app/rekonsiliasi/jurnal', {
+        method: 'POST',
+        body: JSON.stringify({
+          period_month_start: jPeriod,
+          kind: jKind,
+          corrects_id: jKind === 'correction' ? jCorrectsId : undefined,
+          reason: jReason.trim() || undefined,
+          lines: [
+            { ledger_code: jDebitCode, debit_rp: Number(jAmount) || 0, credit_rp: 0 },
+            { ledger_code: jCreditCode, debit_rp: 0, credit_rp: Number(jAmount) || 0 },
+          ],
+        }),
+      }),
+    onSuccess: () => {
+      setFeedback('Jurnal berhasil dicatat (D17).');
+      setJReason('');
+      setJAmount('');
+      void qc.invalidateQueries({ queryKey: ['reconciliation'] });
+    },
+    onError: (err) => setFeedback((err as Error).message),
   });
 
   const closeMutation = useMutation({
@@ -107,6 +138,99 @@ export function ReconciliationPage() {
                     <span className="tabular-nums font-semibold">
                       Sisa buku: {formatRupiah(cl.book_balance_rp)}
                     </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-[#D9E2E5] bg-white p-4 sm:p-5 space-y-3">
+            <h2 className="text-base font-semibold text-[#172D36]">
+              Catat Jurnal / Jurnal Koreksi Tertaut (D17)
+            </h2>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 text-xs">
+              <input
+                type="text"
+                value={jPeriod}
+                onChange={(e) => setJPeriod(e.target.value)}
+                placeholder="Periode (YYYY-MM-01)"
+                className="min-h-10 rounded-lg border border-[#667D87] px-3 text-sm"
+              />
+              <select
+                value={jKind}
+                onChange={(e) => setJKind(e.target.value as 'standard' | 'correction')}
+                className="min-h-10 rounded-lg border border-[#667D87] bg-white px-3 text-sm"
+              >
+                <option value="standard">Jurnal Standar</option>
+                <option value="correction">Jurnal Koreksi Tertaut (D17)</option>
+              </select>
+              {jKind === 'correction' && (
+                <select
+                  value={jCorrectsId}
+                  onChange={(e) => setJCorrectsId(e.target.value)}
+                  className="min-h-10 rounded-lg border border-[#667D87] bg-white px-3 text-sm"
+                >
+                  <option value="">-- Pilih jurnal asal --</option>
+                  {data.journals.map((j) => (
+                    <option key={j.id} value={j.id}>
+                      {j.id.slice(0, 8)} ({j.period_month_start})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <input
+                type="text"
+                value={jDebitCode}
+                onChange={(e) => setJDebitCode(e.target.value)}
+                placeholder="Akun Debit"
+                className="min-h-10 rounded-lg border border-[#667D87] px-3 text-sm"
+              />
+              <input
+                type="text"
+                value={jCreditCode}
+                onChange={(e) => setJCreditCode(e.target.value)}
+                placeholder="Akun Kredit"
+                className="min-h-10 rounded-lg border border-[#667D87] px-3 text-sm"
+              />
+              <input
+                type="number"
+                min={1}
+                value={jAmount}
+                onChange={(e) => setJAmount(e.target.value)}
+                placeholder="Nominal (Rp)"
+                className="min-h-10 rounded-lg border border-[#667D87] px-3 text-sm"
+              />
+            </div>
+            <input
+              type="text"
+              value={jReason}
+              onChange={(e) => setJReason(e.target.value)}
+              placeholder="Alasan / keterangan jurnal (wajib untuk koreksi D17)"
+              className="min-h-10 w-full rounded-lg border border-[#667D87] px-3 text-sm"
+            />
+            <button
+              type="button"
+              disabled={!jAmount || journalMutation.isPending}
+              onClick={() => journalMutation.mutate()}
+              className="min-h-10 rounded-lg bg-[#00645C] px-4 text-sm font-medium text-white hover:bg-[#004D47] disabled:opacity-50"
+            >
+              Simpan Jurnal
+            </button>
+          </section>
+
+          <section className="rounded-xl border border-[#D9E2E5] bg-white p-4 sm:p-5">
+            <h2 className="text-base font-semibold text-[#172D36]">Daftar Jurnal ({data.journals.length})</h2>
+            {data.journals.length === 0 ? (
+              <p className="mt-2 text-sm text-[#475D68]">Belum ada jurnal tercatat.</p>
+            ) : (
+              <ul className="mt-3 divide-y divide-[#D9E2E5] text-sm">
+                {data.journals.map((j) => (
+                  <li key={j.id} className="py-2.5">
+                    <p className="font-medium text-[#172D36]">
+                      {j.id.slice(0, 8)} • {j.kind === 'correction' ? 'Koreksi D17' : 'Standar'} •{' '}
+                      {j.period_month_start} ({j.posted_on})
+                    </p>
+                    {j.reason && <p className="text-xs text-[#475D68]">{j.reason}</p>}
                   </li>
                 ))}
               </ul>

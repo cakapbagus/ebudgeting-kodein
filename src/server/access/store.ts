@@ -431,10 +431,7 @@ export class AccessStore {
     }
     if (
       !opts?.allowUnverifiedMfa &&
-      (session.activeRole === SUPERADMIN_ROLE ||
-        (user.totpEnabled && !session.mfaVerified) ||
-        ((session.isSeed || session.createdAtMs === undefined) &&
-          MFA_REQUIRED_ROLES.has(session.activeRole))) &&
+      (MFA_REQUIRED_ROLES.has(session.activeRole) || Boolean(user.totpEnabled)) &&
       !session.mfaVerified
     ) {
       return {
@@ -739,8 +736,14 @@ export class AccessStore {
     }
 
     const activeRole = user.roles[0] ?? 'staff';
+    const mfaRequired = MFA_REQUIRED_ROLES.has(activeRole);
+    const requiresTotpSetup = mfaRequired && !user.totpEnabled;
     const requiresTotpVerify = Boolean(user.totpEnabled);
-    const session = this.createSessionRecord(user.id, activeRole, !requiresTotpVerify);
+    const session = this.createSessionRecord(
+      user.id,
+      activeRole,
+      !requiresTotpSetup && !requiresTotpVerify,
+    );
     this.forensicAudit.append({
       actorId: user.id,
       actorUsername: user.username ?? user.email,
@@ -751,6 +754,7 @@ export class AccessStore {
       ip: meta?.ip,
       userAgent: meta?.userAgent,
       afterSummary: {
+        requires_totp_setup: requiresTotpSetup,
         requires_totp_verify: requiresTotpVerify,
         requires_password_change: Boolean(user.mustChangePassword),
       },
@@ -759,7 +763,7 @@ export class AccessStore {
       sessionToken: session.token,
       profile: this.toSafeUser(user),
       activeRole,
-      requiresTotpSetup: false,
+      requiresTotpSetup,
       requiresTotpVerify,
       requiresPasswordChange: Boolean(user.mustChangePassword),
     };
@@ -946,8 +950,14 @@ export class AccessStore {
     }
 
     const activeRole = existing.roles[0] ?? 'staff';
+    const mfaRequired = MFA_REQUIRED_ROLES.has(activeRole);
+    const requiresTotpSetup = mfaRequired && !existing.totpEnabled;
     const requiresTotpVerify = Boolean(existing.totpEnabled);
-    const session = this.createSessionRecord(existing.id, activeRole, !requiresTotpVerify);
+    const session = this.createSessionRecord(
+      existing.id,
+      activeRole,
+      !requiresTotpSetup && !requiresTotpVerify,
+    );
     this.forensicAudit.append({
       actorId: existing.id,
       actorUsername: existing.username ?? existing.email,
@@ -957,7 +967,7 @@ export class AccessStore {
       outcome: 'success',
       ip: meta?.ip,
       userAgent: meta?.userAgent,
-      afterSummary: { google_linked: true },
+      afterSummary: { google_linked: true, requires_totp_setup: requiresTotpSetup },
     });
 
     return {
@@ -965,7 +975,7 @@ export class AccessStore {
       sessionToken: session.token,
       profile: this.toSafeUser(existing),
       activeRole,
-      requiresTotpSetup: false,
+      requiresTotpSetup,
       requiresTotpVerify,
       requiresPasswordChange: Boolean(existing.mustChangePassword),
     };
@@ -1110,6 +1120,28 @@ export class AccessStore {
       afterSummary: { google_linked: linked },
     });
     return { ok: true };
+  }
+
+  isSingleFinance(): boolean {
+    return this.countActiveFinanceUsers() <= 1;
+  }
+
+  listDelegationsForUser(userId: string): DelegationRecord[] {
+    return [...this.delegations.values()].filter(
+      (d) => d.grantorId === userId || d.delegateId === userId,
+    );
+  }
+
+  getActiveDelegationsForGrantee(granteeId: string, now: Date = new Date()): DelegationRecord[] {
+    const nowMs = now.getTime();
+    return [...this.delegations.values()].filter((d) => {
+      if (d.delegateId !== granteeId || d.revokedAt) return false;
+      const start = new Date(d.startsAt).getTime();
+      const end = new Date(d.endsAt).getTime();
+      if (nowMs < start || nowMs > end) return false;
+      const grantor = this.users.get(d.grantorId);
+      return Boolean(grantor && grantor.status === 'active' && grantor.roles.includes(d.grantorRole));
+    });
   }
 
   updateOwnUsername(

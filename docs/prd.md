@@ -93,7 +93,7 @@ Sebagai Finance, saya ingin membayar proyek sesuai sumber dana agar belanja moda
 
 - Hanya Finance dapat mengajukan berdasarkan RAB proyek atau penawaran vendor. Untuk CapEx barang/material, gabungkan pengecekan stok, jumlah, vendor, harga, nilai dan target inventori/aset ke dalam formulir Finance. Setelah data valid, simpan pengajuan dan persetujuan teknis otomatis dalam satu transaksi dengan jejak audit seperti D4. Langsung teruskan ke Yayasan tanpa antrean teknis Sarpras. Jasa/termin langsung ke Yayasan tanpa pemeriksaan teknis.
 - Blokir rekening Sarpras sebagai sumber maupun perantara. Finance membayar langsung ke eksternal dan menyertakan bukti. Tandai `CapEx-Exempt` termasuk saat memakai Sekolah Utama.
-- Kabid Sarpras atau PIC proyek mengaudit material/progres dengan surat jalan dan foto sebelum konfirmasi fisik. Catat realisasi Finance otomatis. Inventori hanya menerima material/aset sesuai target. Ketentuan bukti jasa murni perlu dipastikan.
+- Kabid Sarpras atau PIC proyek mengaudit material/progres dengan surat jalan dan foto sebelum konfirmasi fisik. Catat realisasi Finance otomatis. Inventori hanya menerima material/aset sesuai target. Untuk CapEx jasa murni (tanpa surat jalan), wajibkan lampiran Berita Acara Serah Terima (BAST) atau laporan progres beserta foto hasil pekerjaan yang dikonfirmasi oleh PIC proyek atau Kabid Sarpras.
 
 #### F05 — Pengembalian dana (hlm. 16, 21)
 
@@ -248,14 +248,14 @@ Jadwalkan pengingat mengikuti D3 dan zona waktu sekolah. Batalkan pengingat untu
 | Finance mengajukan barang operasional | Sarpras memeriksa dan membeli sesuai F02. Hak Finance tidak memicu D4 |
 | Finance membayar vendor, CapEx atau memindahkan kas ke Sarpras | Pengaju Finance boleh mengeksekusi setelah keputusan sah. Untuk barang modal gunakan formulir gabungan F04 |
 | Reimburse pribadi atau pembayaran ke rekening pengaju Finance | Persetujuan manual sesuai nominal. Finance lain mengeksekusi jika tersedia. Jika tidak ada Finance lain, pengaju boleh mengeksekusi sendiri dan approver memverifikasi bukti transfer sebelum selesai |
-| Finance mengembalikan dana sendiri | Pengaju boleh melakukan transfer atau menyerahkan uang tunai sendiri termasuk saat menjadi satu-satunya Finance. Finance lain memverifikasi bila ada. Jika tidak ada, pejabat pengganti yang ditunjuk memverifikasi mutasi atau kuitansi sesuai F05 |
+| Finance mengembalikan dana sendiri | Pengaju boleh melakukan transfer atau menyerahkan uang tunai sendiri termasuk saat menjadi satu-satunya Finance. Finance lain memverifikasi bila ada. Jika tidak ada (Finance tunggal), Kepsek atau Yayasan sebagai pejabat pengganti memverifikasi mutasi atau kuitansi sesuai F05 |
 
 - Identifikasi transaksi pribadi dari penerima manfaat dan kepemilikan rekening. Nonaktifkan persetujuan otomatis transaksi pribadi Finance termasuk yang berulang. Eksekusi pribadi tidak memberikan hak menyetujui pengeluaran sendiri. Catat kondisi Finance tunggal, pelaksana, pemeriksa dan bukti berdasarkan identitas pengguna meskipun peran berganti.
 - Setelah persetujuan dan pengecekan dana, masukkan ke **Siap Dibayarkan** milik pelaksana tanpa konfirmasi tugas tambahan. Tampilkan **Eksekusi Pembayaran** dengan nominal dan rekening terkunci. Rekam bukti pembayaran. Perubahan instruksi pembayaran memerlukan persetujuan baru. Harga beli aktual lebih rendah mengikuti D8 tanpa mengubah nilai persetujuan asli. Pembukuan berjalan otomatis setelah kewajiban terpenuhi.
 
 #### F16 — Akses, delegasi dan identitas
 
-- Administrator mengundang pengguna ke satu sekolah, menetapkan beberapa peran per akun serta izin setiap fitur. Registrasi khusus undangan melalui Google SSO (Gmail) atau email dan kata sandi. Setelah diaktifkan, satu akun dapat masuk melalui Google atau username/email dan kata sandi.
+- Pengguna baru dapat mendaftar mandiri (*self-register*) melalui email dan kata sandi atau Google SSO (Gmail) dengan status menunggu persetujuan (`pending`). Administrator meninjau, menyetujui atau menolak pendaftaran, serta menetapkan satu atau beberapa peran dan izin akun. Akun yang belum disetujui tidak dapat mengakses fitur operasional sekolah. Setelah diaktifkan, satu akun dapat masuk melalui Google atau username/email dan kata sandi.
 - Tautkan identitas Google terverifikasi ke ID pengguna yang sama dengan autentikasi ulang. Pengguna yang memulai dari Google dapat menetapkan username unik dan kata sandi melalui sesi terverifikasi. Cegah pengambilalihan dengan melarang penggabungan hanya berdasarkan teks email. Pencarian username untuk login berlangsung di server tanpa mengungkap email. Penautan tidak memberi peran tambahan.
 - Wajibkan MFA untuk Finance, Kepsek, Yayasan dan administrator, termasuk melalui SSO. Catat peran aktif, identitas asli dan izin yang dipakai per tindakan. Pindah peran tidak boleh melewati pembatasan persetujuan sendiri.
 - Delegasi saat cuti memuat pemberi, penerima berwenang, jenis tugas, batas kewenangan, alasan, tanggal mulai/akhir dan pencabutan. Validasi saat keputusan dibuat. Catat kedua identitas, alihkan notifikasi tugas dan akhiri akses otomatis ketika periode selesai.
@@ -341,7 +341,7 @@ Rujukan implementasi meliputi [Hono di Vercel](https://hono.dev/docs/getting-sta
 | T1 | Hono + Bun | TypeScript di Vercel Functions. Gunakan Bun sebagai runtime dan pengelola paket. Pertahankan kompatibilitas Node.js. Uji kedua runtime di preview termasuk koneksi database, unggahan dan Web Push sebelum produksi |
 | T2 | Drizzle ORM | Skema, migrasi dan transaksi PostgreSQL Supabase. Lindungi operasi saldo dan stok dari perubahan bersamaan |
 | T3 | Supabase Auth | Google OAuth untuk SSO Gmail, tertaut dengan login username/email dan kata sandi sesuai F16 |
-| T4 | Registrasi undangan | Undangan terverifikasi dan sekali pakai. SSO tanpa undangan atau akun aktif tidak membuka akses sekolah |
+| T4 | Registrasi mandiri dengan persetujuan admin | Pendaftaran melalui email/kata sandi atau Google SSO berstatus `pending` hingga disetujui administrator dan diberi peran aktif. Akun `pending`/ditolak tidak membuka akses sekolah |
 | T5 | RBAC | Permission per fitur dan aksi, beberapa peran per akun, validasi di server dan audit |
 | T6 | Tailwind CSS + shadcn/ui | Komponen responsif React + Vite. Gunakan React Hook Form dan Zod untuk formulir serta validasi |
 | T7 | Supabase Realtime | Perbarui tugas, status dan notifikasi sesuai akses. Muat ulang data resmi saat koneksi pulih |
@@ -459,7 +459,7 @@ Urutan berikut didasarkan pada telaah SOP. Waktu transaksi aktual dan cara kerja
 | D18 | Periksa pengajuan terkait dalam jendela tujuh hari berdasarkan kegiatan, kebutuhan atau vendor. Indikasi pemecahan memicu tinjauan manual. | F07 |
 | D19 | Finance dapat mengajukan dan mengeksekusi sesuai F15. CapEx barang memakai formulir teknis gabungan. Finance tunggal boleh mengeksekusi reimburse pribadi dan refund sendiri. | F04, F15 |
 
-**Detail yang perlu divalidasi** mencakup format bukti serah terima stok penuh, bukti jasa tanpa surat jalan dan izin per sumber daya API. Audit fisik CapEx tetap mengikuti F04.
+**Detail yang telah ditetapkan** mencakup: (1) bukti serah terima stok penuh mewajibkan foto atau berita acara serah terima sebelum stok keluar otomatis (D12); (2) bukti CapEx jasa murni mewajibkan BAST/laporan progres + foto hasil pekerjaan dikonfirmasi oleh PIC proyek atau Kabid Sarpras (F04); (3) pejabat pengganti verifikasi refund Finance tunggal adalah Kepsek atau Yayasan (F15/D19). Detail lanjutan yang masih dapat disempurnakan mencakup izin granular per sumber daya API. Audit fisik CapEx tetap mengikuti F04.
 
 **Contoh risiko D1** — Sekolah memindahkan Rp1 juta ke Sarpras. Sarpras mengembalikan Rp300 ribu yang belum dibelanjakan. Jika perpindahan pertama netral tetapi pengembalian menaikkan pagu, anggaran bertambah Rp300 ribu tanpa dana baru. Telusuri transaksi asal untuk membedakannya dari sisa uang muka eksternal yang sudah mengurangi anggaran.
 

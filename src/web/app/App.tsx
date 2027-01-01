@@ -32,20 +32,33 @@ const queryClient = new QueryClient({
 
 const NAV_ITEMS = [
   { path: '/', label: 'Beranda', check: () => true },
-  { path: '/tugas', label: 'Tugas saya', check: () => true },
+  {
+    path: '/tugas',
+    label: 'Tugas saya',
+    check: (r: RoleCode) =>
+      hasRolePermission(r, 'goods.technical.review') ||
+      hasRolePermission(r, 'operating.approve.school') ||
+      hasRolePermission(r, 'operating.approve.foundation') ||
+      hasRolePermission(r, 'capex.approve') ||
+      hasRolePermission(r, 'budget.increase.approve') ||
+      hasRolePermission(r, 'delegation.manage'),
+  },
   {
     path: '/pengajuan',
     label: 'Pengajuan saya',
     check: (r: RoleCode) =>
       hasRolePermission(r, 'request.goods.create') ||
       hasRolePermission(r, 'request.funds.create') ||
+      hasRolePermission(r, 'request.capex.create') ||
       hasRolePermission(r, 'budget.increase.request'),
   },
   {
     path: '/penerimaan',
     label: 'Penerimaan & LPJ',
     check: (r: RoleCode) =>
-      hasRolePermission(r, 'receipt.confirm') || hasRolePermission(r, 'capex.physical.confirm'),
+      hasRolePermission(r, 'receipt.confirm') ||
+      hasRolePermission(r, 'capex.physical.confirm') ||
+      hasRolePermission(r, 'refund.verify'),
   },
   {
     path: '/anggaran',
@@ -56,7 +69,9 @@ const NAV_ITEMS = [
     path: '/pembayaran',
     label: 'Pembayaran',
     check: (r: RoleCode) =>
-      hasRolePermission(r, 'payment.execute') || hasRolePermission(r, 'purchase.execute'),
+      hasRolePermission(r, 'payment.execute') ||
+      hasRolePermission(r, 'purchase.execute') ||
+      hasRolePermission(r, 'payment.personal.verify'),
   },
   {
     path: '/kas',
@@ -136,7 +151,10 @@ function AppShell({
   }, [initialRole]);
 
   useEffect(() => {
-    const onOnline = () => setOnline(true);
+    const onOnline = () => {
+      setOnline(true);
+      void queryClient.invalidateQueries();
+    };
     const onOffline = () => setOnline(false);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
@@ -278,6 +296,7 @@ function AppShell({
         </aside>
 
         <main className="min-w-0 flex-1 px-4 py-4 pb-24 sm:px-6 sm:py-6 lg:px-8 lg:pb-8">
+          <fieldset disabled={!online} className="m-0 min-w-0 border-0 p-0">
           <Routes>
             <Route path="/" element={<DashboardPage role={role} />} />
             <Route path="/tugas" element={<TasksPage />} />
@@ -296,7 +315,8 @@ function AppShell({
                 <GuardedRoute
                   allowed={
                     hasRolePermission(role, 'receipt.confirm') ||
-                    hasRolePermission(role, 'capex.physical.confirm')
+                    hasRolePermission(role, 'capex.physical.confirm') ||
+                    hasRolePermission(role, 'refund.verify')
                   }
                 >
                   <ReceiptsPage />
@@ -317,7 +337,8 @@ function AppShell({
                 <GuardedRoute
                   allowed={
                     hasRolePermission(role, 'payment.execute') ||
-                    hasRolePermission(role, 'purchase.execute')
+                    hasRolePermission(role, 'purchase.execute') ||
+                    hasRolePermission(role, 'payment.personal.verify')
                   }
                 >
                   <PaymentsPage />
@@ -389,6 +410,7 @@ function AppShell({
             />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          </fieldset>
         </main>
       </div>
 

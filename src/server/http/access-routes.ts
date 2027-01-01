@@ -94,8 +94,7 @@ const createDelegationSchema = z.object({
   delegate_id: z.string().min(1),
   permission: z.enum(PERMISSIONS),
   limit_rp: z
-    .string()
-    .regex(/^[1-9][0-9]*$/)
+    .union([z.string().regex(/^[1-9][0-9]*$/), z.number().int().positive()])
     .optional(),
   reason: z.string().trim().min(1),
   starts_at: z.string().datetime(),
@@ -566,7 +565,62 @@ export function createAccessRoutes(
       google_manageable: actor.user.id !== SUPERADMIN_USER_ID,
       google_can_unlink: Boolean(actor.user.passwordHash),
       discord_linked: Boolean(actor.user.discordId && actor.user.discordVerifiedAt),
+      discord_id: actor.user.discordId ?? null,
     });
+  });
+
+  router.post('/akun/discord', async (c) => {
+    const actor = c.get('actor');
+    const reqId = c.res.headers.get('X-Request-Id') ?? '';
+    const body = (await c.req.json().catch(() => null)) as { discord_id?: string } | null;
+    const discordId = body?.discord_id?.trim();
+    if (!discordId || !/^\d{17,22}$/.test(discordId)) {
+      return c.json(
+        {
+          code: 'VALIDATION_ERROR',
+          message: 'Discord User ID harus berupa 17–22 digit angka yang valid.',
+          request_id: reqId,
+        },
+        422,
+      );
+    }
+    const dup = [...store.users.values()].find(
+      (u) => u.id !== actor.user.id && u.discordId === discordId,
+    );
+    if (dup) {
+      return c.json(
+        { code: 'CONFLICT', message: 'Akun Discord ini sudah tertaut ke pengguna lain.', request_id: reqId },
+        409,
+      );
+    }
+    actor.user.discordId = discordId;
+    actor.user.discordVerifiedAt = new Date().toISOString();
+    store.forensicAudit.append({
+      actorId: actor.user.id,
+      actorUsername: actor.user.username ?? actor.user.email,
+      actorRole: actor.activeRole,
+      action: 'user.discord.link',
+      targetId: actor.user.id,
+      outcome: 'success',
+      afterSummary: { discord_linked: true },
+    });
+    return c.json({ discord_linked: true, discord_id: discordId });
+  });
+
+  router.delete('/akun/discord', (c) => {
+    const actor = c.get('actor');
+    actor.user.discordId = undefined;
+    actor.user.discordVerifiedAt = undefined;
+    store.forensicAudit.append({
+      actorId: actor.user.id,
+      actorUsername: actor.user.username ?? actor.user.email,
+      actorRole: actor.activeRole,
+      action: 'user.discord.unlink',
+      targetId: actor.user.id,
+      outcome: 'success',
+      afterSummary: { discord_linked: false },
+    });
+    return c.json({ discord_linked: false });
   });
 
   router.post('/akun/google', async (c) => {
@@ -890,6 +944,33 @@ export function createAccessRoutes(
 
     c.header('Content-Disposition', 'attachment; filename="audit-trail.json"');
     return c.json({ exported_at: new Date().toISOString(), count: items.length, items });
+  });
+
+  router.get('/delegasi', (c) => {
+    const actor = c.get('actor');
+    const items = store.listDelegationsForUser(actor.user.id).map((d) => ({
+      id: d.id,
+      grantor_id: d.grantorId,
+      grantor_name: store.users.get(d.grantorId)?.displayName ?? d.grantorId,
+      grantor_role: d.grantorRole,
+      delegate_id: d.delegateId,
+      delegate_name: store.users.get(d.delegateId)?.displayName ?? d.delegateId,
+      permission: d.permission,
+      limit_rp: d.limitRp !== undefined ? Number(d.limitRp) : null,
+      reason: d.reason,
+      starts_at: d.startsAt,
+      ends_at: d.endsAt,
+      revoked_at: d.revokedAt ?? null,
+    }));
+    const candidates = [...store.users.values()]
+      .filter((u) => u.status === 'active' && u.id !== actor.user.id)
+      .map((u) => ({
+        id: u.id,
+        display_name: u.displayName,
+        email: u.email,
+        roles: u.roles,
+      }));
+    return c.json({ items, candidates });
   });
 
   router.post('/delegasi', requirePermission(store, 'delegation.manage'), async (c) => {

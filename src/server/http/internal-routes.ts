@@ -22,12 +22,8 @@ export function createInternalRoutes(
     await next();
   });
 
-  router.post('/outbox/dispatch', (c) => {
-    const result = notifications.dispatchBatch((item) => ({
-      ok: true,
-      messageId: item.channel === 'discord_group' ? `msg-${item.requestId}` : undefined,
-      threadId: item.channel === 'discord_group' ? `thr-${item.requestId}` : undefined,
-    }));
+  router.post('/outbox/dispatch', async (c) => {
+    const result = await notifications.dispatchBatchAsync();
     return c.json(result, 200);
   });
 

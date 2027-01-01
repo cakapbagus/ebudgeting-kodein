@@ -143,7 +143,189 @@ export class FinanceService {
     }
 
     this.periods.set(monthStart, period);
+    this.revalidatePendingPayments(monthStart);
     return period;
+  }
+
+  /**
+   * D7 & Bagian 2.4: Lepas cadangan `ready` yang belum dibayar dari bulan sebelumnya
+   * dan validasi ulang pengajuan berstatus `waiting_budget` terhadap pagu bulan berjalan.
+   */
+  revalidatePendingPayments(currentMonthStart: string): PaymentRecord[] {
+    const updated: PaymentRecord[] = [];
+    for (const payment of this.payments.values()) {
+      if (
+        payment.state === 'ready' &&
+        payment.budgetPeriod &&
+        payment.budgetPeriod !== currentMonthStart
+      ) {
+        const oldPeriod = this.periods.get(payment.budgetPeriod);
+        const src = this.accounts.get(payment.sourceAccountId);
+        if (oldPeriod) oldPeriod.heldRp -= payment.approvedRp;
+        if (src) src.reservedRp -= payment.approvedRp;
+        payment.budgetPeriod = undefined;
+        payment.state = 'waiting_budget';
+      }
+    }
+    for (const payment of this.payments.values()) {
+      if (payment.state === 'waiting_budget' || payment.state === 'waiting_cash') {
+        const res = this.preparePayment({
+          requestId: payment.requestId,
+          kind: payment.kind,
+          sourceAccountId: payment.sourceAccountId,
+          destinationAccountId: payment.destinationAccountId,
+          approvedRp: payment.approvedRp,
+          currentMonthStart,
+          isPersonalFinance: payment.isPersonalFinance,
+        });
+        if (res.payment) updated.push(res.payment);
+      }
+    }
+    return updated;
+  }
+
+  /**
+   * F08: Penyesuaian manual pagu / top-up oleh Yayasan dengan nilai sebelum/sesudah.
+   */
+  adjustBudget(input: {
+    monthStart: string;
+    deltaRp: bigint;
+    reason: string;
+    businessOn: string;
+  }): { period?: BudgetPeriod; beforeRp?: bigint; afterRp?: bigint; error?: string } {
+    const period = this.periods.get(input.monthStart);
+    if (!period) return { error: 'Periode anggaran tidak ditemukan.' };
+    if (period.state !== 'open') return { error: 'Periode anggaran sudah ditutup.' };
+    if (!input.reason.trim()) return { error: 'Alasan penyesuaian pagu wajib diisi.' };
+    if (input.deltaRp === 0n) return { error: 'Nominal penyesuaian tidak boleh nol.' };
+
+    const beforeRp = period.bookBalanceRp;
+    period.bookBalanceRp += input.deltaRp;
+    const afterRp = period.bookBalanceRp;
+    period.entries.push({
+      id: crypto.randomUUID(),
+      kind: 'adjustment',
+      deltaRp: input.deltaRp,
+      businessOn: input.businessOn,
+      reason: input.reason.trim(),
+    });
+    this.revalidatePendingPayments(input.monthStart);
+    return { period, beforeRp, afterRp };
+  }
+
+  /**
+   * F06: Tambah pagu satu kali saat pengajuan `budget_increase` disetujui Yayasan.
+   */
+  applyBudgetIncrease(input: {
+    monthStart: string;
+    amountRp: bigint;
+    requestId: string;
+    reason: string;
+    businessOn: string;
+  }): { period?: BudgetPeriod; error?: string } {
+    const period = this.periods.get(input.monthStart);
+    if (!period || period.state !== 'open') return { error: 'Periode anggaran tidak terbuka.' };
+    if (input.amountRp <= 0n) return { error: 'Nominal tambahan anggaran harus positif.' };
+    if (period.entries.some((e) => e.kind === 'increase' && e.refId === input.requestId)) {
+      return { period };
+    }
+    period.bookBalanceRp += input.amountRp;
+    period.entries.push({
+      id: crypto.randomUUID(),
+      kind: 'increase',
+      deltaRp: input.amountRp,
+      businessOn: input.businessOn,
+      refId: input.requestId,
+      reason: input.reason,
+    });
+    this.revalidatePendingPayments(input.monthStart);
+    return { period };
+  }
+
+  /**
+   * F14 & F02: Transfer internal dua sisi (mis. Sekolah Utama -> Sarpras) yang netral terhadap pagu.
+   */
+  executeInternalTransfer(input: {
+    sourceAccountId: string;
+    destinationAccountId: string;
+    amountRp: bigint;
+    executorId: string;
+    reason: string;
+    paidOn: string;
+    proofId?: string;
+    currentMonthStart: string;
+  }): { payment?: PaymentRecord; error?: string } {
+    const src = this.accounts.get(input.sourceAccountId);
+    const dst = this.accounts.get(input.destinationAccountId);
+    if (!src || !dst) return { error: 'Rekening sumber atau tujuan tidak ditemukan.' };
+    if (src.id === dst.id) return { error: 'Rekening sumber dan tujuan tidak boleh sama.' };
+    if (src.kind === 'external' || dst.kind === 'external') {
+      return { error: 'Transfer internal hanya boleh antar rekening sekolah/yayasan.' };
+    }
+    if (input.amountRp <= 0n) return { error: 'Nominal transfer harus positif.' };
+    if (src.balanceRp - src.reservedRp < input.amountRp) {
+      return { error: 'Saldo tersedia pada rekening sumber tidak mencukupi.' };
+    }
+    src.balanceRp -= input.amountRp;
+    dst.balanceRp += input.amountRp;
+    const payment: PaymentRecord = {
+      id: crypto.randomUUID(),
+      requestId: `internal-${crypto.randomUUID().slice(0, 8)}`,
+      kind: 'internal_transfer',
+      sourceAccountId: src.id,
+      destinationAccountId: dst.id,
+      approvedRp: input.amountRp,
+      actualRp: input.amountRp,
+      state: 'paid',
+      executorId: input.executorId,
+      paidOn: input.paidOn,
+      proofId: input.proofId,
+    };
+    this.payments.set(payment.id, payment);
+    this.revalidatePendingPayments(input.currentMonthStart);
+    return { payment };
+  }
+
+  /**
+   * Q5 / F02: Evaluasi otomatis pasca-approval untuk menyinkronkan status Request <-> Payment.
+   */
+  evaluateApprovedRequest(input: {
+    requestId: string;
+    kind: RequestKind;
+    approvedRp: bigint;
+    currentMonthStart: string;
+    isPersonalFinance?: boolean;
+    preferredSourceAccountId?: string;
+    preferredDestinationAccountId?: string;
+  }): { payment?: PaymentRecord; error?: string } {
+    let sourceAccountId = input.preferredSourceAccountId;
+    let destinationAccountId = input.preferredDestinationAccountId;
+
+    if (!sourceAccountId || !destinationAccountId) {
+      if (input.kind === 'goods') {
+        sourceAccountId = sourceAccountId ?? 'acc-sarpras';
+        destinationAccountId = destinationAccountId ?? 'acc-vendor-1';
+      } else if (input.kind === 'internal_transfer') {
+        sourceAccountId = sourceAccountId ?? 'acc-school-main';
+        destinationAccountId = destinationAccountId ?? 'acc-sarpras';
+      } else if (input.kind === 'capex_goods' || input.kind === 'capex_service') {
+        sourceAccountId = sourceAccountId ?? 'acc-foundation';
+        destinationAccountId = destinationAccountId ?? 'acc-vendor-1';
+      } else {
+        sourceAccountId = sourceAccountId ?? 'acc-school-main';
+        destinationAccountId = destinationAccountId ?? 'acc-vendor-1';
+      }
+    }
+
+    return this.preparePayment({
+      requestId: input.requestId,
+      kind: input.kind,
+      sourceAccountId,
+      destinationAccountId,
+      approvedRp: input.approvedRp,
+      currentMonthStart: input.currentMonthStart,
+      isPersonalFinance: input.isPersonalFinance,
+    });
   }
 
   getAvailableBudget(monthStart: string): bigint {
@@ -179,6 +361,13 @@ export class FinanceService {
     }
 
     const existing = [...this.payments.values()].find((p) => p.requestId === input.requestId);
+    if (
+      existing &&
+      existing.state === 'ready' &&
+      (!this.isBudgetConsuming(input.kind) || existing.budgetPeriod === input.currentMonthStart)
+    ) {
+      return { payment: existing };
+    }
     const payment: PaymentRecord = existing ?? {
       id: crypto.randomUUID(),
       requestId: input.requestId,

@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import { apiJson } from '../lib/format';
 
 interface NotificationItem {
   userId: string;
   eventId: string;
+  requestId?: string;
   summary: string;
   read: boolean;
 }
@@ -59,13 +61,21 @@ export function NotificationsPage() {
           {data.items.map((item) => (
             <li
               key={item.eventId}
-              className={`rounded-xl border p-4 text-sm ${
+              className={`rounded-xl border p-4 text-sm flex flex-wrap items-center justify-between gap-2 ${
                 item.read
                   ? 'border-[#D9E2E5] bg-white text-[#475D68]'
                   : 'border-[#00645C] bg-[#DCF5F0]/40 text-[#172D36] font-medium'
               }`}
             >
-              {item.summary}
+              <span>{item.summary}</span>
+              {item.requestId && (
+                <Link
+                  to={`/pengajuan/${item.requestId}`}
+                  className="shrink-0 text-xs font-semibold text-[#00645C] hover:underline"
+                >
+                  Buka Detail →
+                </Link>
+              )}
             </li>
           ))}
         </ul>

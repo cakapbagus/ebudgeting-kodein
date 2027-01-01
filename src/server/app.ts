@@ -1,13 +1,16 @@
 import type { HealthResponse } from '@shared/health';
+import { currentWibMonthStart } from '../shared/domain.js';
 import { Hono } from 'hono';
 import { extractSessionToken } from './access/middleware.js';
 import { FailureRateLimiter } from './access/security.js';
 import { AccessStore } from './access/store.js';
+import { PostgresBusinessPersistence } from './db/business-persistence.js';
 import { createAccessRoutes } from './http/access-routes.js';
 import { createInternalRoutes } from './http/internal-routes.js';
 import { createV1Routes } from './http/v1-routes.js';
 import { createWorkspaceRoutes } from './http/workspace-routes.js';
 import { ApiKeyManager } from './modules/api-keys.js';
+import { AttachmentService } from './modules/attachments.js';
 import { FinanceService } from './modules/finance.js';
 import { InventoryRefundService } from './modules/inventory-refund.js';
 import { NotificationService } from './modules/notifications.js';
@@ -31,6 +34,7 @@ export interface AppDependencies {
   finance?: FinanceService;
   inventory?: InventoryRefundService;
   reconciliation?: ReconciliationService;
+  attachments?: AttachmentService;
 }
 
 export function createApp(deps?: AppDependencies) {
@@ -47,12 +51,25 @@ export function createApp(deps?: AppDependencies) {
     finance.seedDefaultAccounts();
   }
   if (finance.periods.size === 0) {
-    const now = new Date();
-    const monthStart = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-01`;
-    finance.openPeriod(monthStart);
+    finance.openPeriod(currentWibMonthStart());
   }
   const inventory = deps?.inventory ?? new InventoryRefundService(finance);
   const reconciliation = deps?.reconciliation ?? new ReconciliationService(finance);
+  const attachments = deps?.attachments ?? new AttachmentService();
+
+  const businessPersistence =
+    accessStore.storageMode === 'postgres' && process.env.DATABASE_URL
+      ? new PostgresBusinessPersistence(process.env.DATABASE_URL)
+      : null;
+  const businessBundle = {
+    accessStore,
+    requests,
+    finance,
+    inventory,
+    reconciliation,
+    notifications,
+    attachments,
+  };
 
   const app = new Hono().basePath('/api');
 
@@ -84,7 +101,10 @@ export function createApp(deps?: AppDependencies) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        accessStore.ensureReady(),
+        Promise.all([
+          accessStore.ensureReady(),
+          businessPersistence ? businessPersistence.ensureReady(businessBundle) : Promise.resolve(),
+        ]),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error('READINESS_TIMEOUT')), 8_000);
         }),
@@ -107,7 +127,13 @@ export function createApp(deps?: AppDependencies) {
       clearTimeout(timer);
     }
     await next();
-    await accessStore.flush();
+    if (businessPersistence && ['POST', 'PATCH', 'PUT', 'DELETE'].includes(c.req.method)) {
+      businessPersistence.enqueueSync(businessBundle);
+    }
+    await Promise.all([
+      accessStore.flush(),
+      businessPersistence ? businessPersistence.flush() : Promise.resolve(),
+    ]);
   });
 
   app.route('/app', createAccessRoutes(accessStore, failureLimiter));
@@ -121,9 +147,10 @@ export function createApp(deps?: AppDependencies) {
       reconciliation,
       notifications,
       apiKeyManager,
+      attachments,
     }),
   );
-  app.route('/v1', createV1Routes(apiKeyManager).router);
+  app.route('/v1', createV1Routes(apiKeyManager, { requests, finance, inventory, reconciliation }).router);
   app.route('/internal', createInternalRoutes(notifications));
 
   app.notFound((c) => {

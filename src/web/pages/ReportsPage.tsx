@@ -1,3 +1,4 @@
+import { hasRolePermission, type RoleCode } from '@shared/permissions';
 import { useQuery } from '@tanstack/react-query';
 import { apiJson, formatRupiah, REQUEST_STATUS_LABELS } from '../lib/format';
 
@@ -15,18 +16,25 @@ interface ReportData {
 }
 
 export function ReportsPage() {
+  const { data: account } = useQuery({
+    queryKey: ['account-lite'],
+    queryFn: () => apiJson<{ active_role: RoleCode }>('/api/app/akun'),
+  });
+  const canExport = account ? hasRolePermission(account.active_role, 'report.export') : false;
+
   const { data, isLoading, error } = useQuery({
     queryKey: ['reports'],
     queryFn: () => apiJson<ReportData>('/api/app/laporan'),
   });
 
-  function exportJson() {
-    if (!data) return;
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  async function exportAudited(format: 'csv' | 'json') {
+    const res = await fetch(`/api/app/laporan/ekspor?format=${format}`, { credentials: 'include' });
+    if (!res.ok) return;
+    const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `laporan-anggaran-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `laporan-anggaran-${new Date().toISOString().slice(0, 10)}.${format}`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -40,14 +48,23 @@ export function ReportsPage() {
             Realisasi pengajuan, total pembayaran selesai, dan ringkasan periode anggaran.
           </p>
         </div>
-        {data && (
-          <button
-            type="button"
-            onClick={exportJson}
-            className="min-h-11 rounded-lg border border-[#00645C] px-4 text-sm font-medium text-[#00645C] hover:bg-[#DCF5F0]"
-          >
-            Ekspor JSON
-          </button>
+        {data && canExport && (
+          <div className="flex flex-wrap gap-2 print:hidden">
+            <button
+              type="button"
+              onClick={() => void exportAudited('csv')}
+              className="min-h-11 rounded-lg bg-[#00645C] px-4 text-sm font-medium text-white hover:bg-[#004D47]"
+            >
+              Ekspor CSV (Excel)
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="min-h-11 rounded-lg border border-[#00645C] px-4 text-sm font-medium text-[#00645C] hover:bg-[#DCF5F0]"
+            >
+              Cetak / PDF
+            </button>
+          </div>
         )}
       </header>
 
