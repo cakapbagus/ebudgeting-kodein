@@ -600,14 +600,21 @@ function SuperadminShell({
 function AuthGate() {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [loading, setLoading] = useState(true);
+  const [sessionError, setSessionError] = useState(false);
 
   const refreshSession = useCallback(async () => {
+    setLoading(true);
+    setSessionError(false);
     try {
-      const res = await fetch('/api/app/auth/session', { credentials: 'include' });
+      const res = await fetch('/api/app/auth/session', {
+        credentials: 'include',
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!res.ok) throw new Error('Pemeriksaan sesi gagal.');
       const data = (await res.json()) as SessionInfo;
       setSession(data);
     } catch {
-      setSession({ authenticated: false });
+      setSessionError(true);
     } finally {
       setLoading(false);
     }
@@ -626,6 +633,21 @@ function AuthGate() {
     return (
       <div className="min-h-screen bg-[#F4F7F8] flex items-center justify-center text-sm text-[#52656D]">
         Memeriksa sesi...
+      </div>
+    );
+  }
+
+  if (sessionError) {
+    return (
+      <div className="min-h-screen bg-[#F4F7F8] flex flex-col items-center justify-center gap-3 p-4 text-center text-sm text-[#52656D]">
+        <p role="alert">Sesi belum dapat diperiksa. Coba lagi dalam beberapa saat.</p>
+        <button
+          type="button"
+          className="rounded-lg bg-[#00645E] px-4 py-2 text-white"
+          onClick={() => void refreshSession()}
+        >
+          Coba lagi
+        </button>
       </div>
     );
   }

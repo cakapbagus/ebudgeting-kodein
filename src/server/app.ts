@@ -1,5 +1,6 @@
 import type { HealthResponse } from '@shared/health';
 import { Hono } from 'hono';
+import { extractSessionToken } from './access/middleware.js';
 import { FailureRateLimiter } from './access/security.js';
 import { AccessStore } from './access/store.js';
 import { createAccessRoutes } from './http/access-routes.js';
@@ -38,9 +39,7 @@ export function createApp(deps?: AppDependencies) {
     const requestId = c.req.header('x-request-id') ?? crypto.randomUUID();
     c.header('X-Request-Id', requestId);
     c.header('Cache-Control', 'no-store');
-    await accessStore.ensureReady();
     await next();
-    await accessStore.flush();
   });
 
   app.get('/app/health', (c) => {
@@ -51,6 +50,19 @@ export function createApp(deps?: AppDependencies) {
       timestamp: new Date().toISOString(),
     };
     return c.json(payload, 200);
+  });
+
+  app.get('/app/auth/session', async (c, next) => {
+    if (!extractSessionToken(c)) {
+      return c.json({ authenticated: false, storage_mode: accessStore.storageMode });
+    }
+    await next();
+  });
+
+  app.use('*', async (_c, next) => {
+    await accessStore.ensureReady();
+    await next();
+    await accessStore.flush();
   });
 
   app.route('/app', createAccessRoutes(accessStore, failureLimiter));
