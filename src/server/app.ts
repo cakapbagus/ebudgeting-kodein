@@ -59,8 +59,32 @@ export function createApp(deps?: AppDependencies) {
     await next();
   });
 
-  app.use('*', async (_c, next) => {
-    await accessStore.ensureReady();
+  app.use('*', async (c, next) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        accessStore.ensureReady(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('READINESS_TIMEOUT')), 8_000);
+        }),
+      ]);
+    } catch (error) {
+      const requestId = c.res.headers.get('X-Request-Id') ?? crypto.randomUUID();
+      console.error('[ebudgeting-kodein] PostgreSQL readiness failed', {
+        requestId,
+        reason: error instanceof Error && error.message === 'READINESS_TIMEOUT' ? 'timeout' : 'error',
+      });
+      return c.json(
+        {
+          code: 'DATABASE_UNAVAILABLE',
+          message: 'Database belum siap. Silakan coba lagi.',
+          request_id: requestId,
+        },
+        503,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
     await next();
     await accessStore.flush();
   });

@@ -49,10 +49,14 @@ export class PostgresAccessPersistence {
 
   ensureReady(store: AccessStore): Promise<void> {
     if (!this.readyPromise) {
-      this.readyPromise = this.hydrate(store).catch((err) => {
-        console.error('[ebudgeting-kodein] Gagal memuat data awal PostgreSQL:', err);
+      this.readyPromise = this.hydrate(store).catch((error: unknown) => {
+        const cause = error instanceof Error ? (error.cause ?? error) : error;
+        const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : null;
+        console.error('[ebudgeting-kodein] Gagal memuat data awal PostgreSQL', {
+          code: typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code) ? code : 'UNKNOWN',
+        });
         this.readyPromise = null;
-        throw err;
+        throw error;
       });
     }
     return this.readyPromise;
