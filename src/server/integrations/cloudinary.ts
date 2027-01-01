@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { validateAttachmentMeta } from '@shared/domain';
+import { validateAttachmentMeta } from '../../shared/domain.js';
 
 export const DEFAULT_CLOUDINARY_FOLDER = 'ebudgeting-kodein';
 

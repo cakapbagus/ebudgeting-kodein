@@ -1,5 +1,5 @@
-import type { RequestKind } from '@shared/domain';
-import { hasRolePermission } from '@shared/permissions';
+import type { RequestKind } from '../../shared/domain.js';
+import { hasRolePermission } from '../../shared/permissions.js';
 import { Hono } from 'hono';
 import { type AppEnv, requireAuth, requirePermission } from '../access/middleware.js';
 import type { AccessStore } from '../access/store.js';

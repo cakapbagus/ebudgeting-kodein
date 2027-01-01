@@ -3,9 +3,9 @@ import {
   type RequestKind,
   type RequestStatus,
   resolveApproverRoute,
-} from '@shared/domain';
-import type { AllRoleCode, RoleCode } from '@shared/permissions';
-import type { ActorContext } from '../access/store';
+} from '../../shared/domain.js';
+import type { AllRoleCode, RoleCode } from '../../shared/permissions.js';
+import type { ActorContext } from '../access/store.js';
 
 export interface RequestLine {
   lineNo: number;
