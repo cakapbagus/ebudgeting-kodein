@@ -1,8 +1,4 @@
-import {
-  type AllRoleCode,
-  MFA_REQUIRED_ROLES,
-  type RoleCode,
-} from '../../shared/permissions.js';
+import { type AllRoleCode, MFA_REQUIRED_ROLES, type RoleCode } from '../../shared/permissions.js';
 import { and, asc, eq, gt, isNull } from 'drizzle-orm';
 import { createDb } from '../db/client.js';
 import {
@@ -34,14 +30,14 @@ const STANDARD_ROLES: Array<{ code: RoleCode; name: string }> = [
   { code: 'api_manager', name: 'API Manager' },
 ];
 
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class PostgresAccessPersistence {
   private readonly db: ReturnType<typeof createDb>;
   private roleIdByCode = new Map<string, string>();
   private readyPromise: Promise<void> | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
+  private hydrationStage = 'read_roles';
 
   constructor(databaseUrl: string) {
     this.db = createDb(databaseUrl);
@@ -49,15 +45,22 @@ export class PostgresAccessPersistence {
 
   ensureReady(store: AccessStore): Promise<void> {
     if (!this.readyPromise) {
-      this.readyPromise = this.hydrate(store).catch((error: unknown) => {
-        const cause = error instanceof Error ? (error.cause ?? error) : error;
-        const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : null;
-        console.error('[ebudgeting-kodein] Gagal memuat data awal PostgreSQL', {
-          code: typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code) ? code : 'UNKNOWN',
+      const slowHydration = setTimeout(() => {
+        console.warn('[ebudgeting-kodein] PostgreSQL hydration slow', {
+          stage: this.hydrationStage,
         });
-        this.readyPromise = null;
-        throw error;
-      });
+      }, 7_000);
+      this.readyPromise = this.hydrate(store)
+        .finally(() => clearTimeout(slowHydration))
+        .catch((error: unknown) => {
+          const cause = error instanceof Error ? (error.cause ?? error) : error;
+          const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : null;
+          console.error('[ebudgeting-kodein] Gagal memuat data awal PostgreSQL', {
+            code: typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code) ? code : 'UNKNOWN',
+          });
+          this.readyPromise = null;
+          throw error;
+        });
     }
     return this.readyPromise;
   }
@@ -67,25 +70,31 @@ export class PostgresAccessPersistence {
   }
 
   private enqueue(label: string, fn: () => Promise<void>) {
-    this.writeQueue = this.writeQueue
-      .then(fn)
-      .catch((err) => {
-        console.error(`[ebudgeting-kodein] Gagal menyimpan ${label} ke PostgreSQL:`, err);
-      });
+    this.writeQueue = this.writeQueue.then(fn).catch((err) => {
+      console.error(`[ebudgeting-kodein] Gagal menyimpan ${label} ke PostgreSQL:`, err);
+    });
   }
 
   private async ensureRolesSeeded() {
-    for (const r of STANDARD_ROLES) {
+    this.hydrationStage = 'read_roles';
+    let allRoles = await this.db.select().from(roles);
+    const existingCodes = new Set(allRoles.map((role) => role.code));
+    const missingRoles = STANDARD_ROLES.filter((role) => !existingCodes.has(role.code));
+    if (missingRoles.length > 0) {
+      this.hydrationStage = 'seed_roles';
       await this.db
         .insert(roles)
-        .values({
-          code: r.code,
-          name: r.name,
-          requiresMfa: MFA_REQUIRED_ROLES.has(r.code),
-        })
+        .values(
+          missingRoles.map((role) => ({
+            code: role.code,
+            name: role.name,
+            requiresMfa: MFA_REQUIRED_ROLES.has(role.code),
+          })),
+        )
         .onConflictDoNothing({ target: roles.code });
+      this.hydrationStage = 'reload_roles';
+      allRoles = await this.db.select().from(roles);
     }
-    const allRoles = await this.db.select().from(roles);
     this.roleIdByCode.clear();
     for (const r of allRoles) {
       this.roleIdByCode.set(r.code, r.id);
@@ -100,6 +109,7 @@ export class PostgresAccessPersistence {
       roleCodeById.set(id, code as AllRoleCode);
     }
 
+    this.hydrationStage = 'read_superadmin_mfa';
     // 1. Load superadmin MFA state
     const mfaRows = await this.db
       .select()
@@ -112,6 +122,7 @@ export class PostgresAccessPersistence {
       store.superadminMfa.recoveryCodeHashes = mfaRows[0].recoveryCodeHashes ?? [];
     }
 
+    this.hydrationStage = 'read_profiles_and_user_roles';
     // 2. Load profiles + active user_roles
     const [profileRows, userRoleRows] = await Promise.all([
       this.db.select().from(profiles),
@@ -150,6 +161,7 @@ export class PostgresAccessPersistence {
       });
     }
 
+    this.hydrationStage = 'read_sessions';
     // 3. Load active sessions (keyed by tokenHash in memory for post-restart lookup)
     const now = new Date();
     const sessionRows = await this.db
@@ -173,11 +185,9 @@ export class PostgresAccessPersistence {
       });
     }
 
+    this.hydrationStage = 'read_audit_logs';
     // 4. Load forensic audit logs
-    const auditRows = await this.db
-      .select()
-      .from(auditLogs)
-      .orderBy(asc(auditLogs.seq));
+    const auditRows = await this.db.select().from(auditLogs).orderBy(asc(auditLogs.seq));
 
     const entries: ForensicAuditEntry[] = auditRows.map((a) => ({
       seq: a.seq,
@@ -291,9 +301,10 @@ export class PostgresAccessPersistence {
 
   persistSession(session: SessionRecord) {
     if (session.isSeed) return;
-    const tokenHash = session.token.length === 64 && !session.token.startsWith('sess_')
-      ? session.token
-      : hashToken(session.token);
+    const tokenHash =
+      session.token.length === 64 && !session.token.startsWith('sess_')
+        ? session.token
+        : hashToken(session.token);
     const snapshot = {
       tokenHash,
       userId: session.userId,
