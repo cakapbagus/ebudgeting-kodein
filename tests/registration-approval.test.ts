@@ -40,8 +40,8 @@ describe('Registrasi Manual, Google SSO, Approval Admin & Username Opsional', ()
     });
     expect(pendingLogin.status).toBe(403);
 
-    // 3. Admin menyetujui akun dengan dua peran
-    const approveRes = await app.request(`/api/app/pengguna/${regData.user.id}/approve`, {
+    // 3. Admin menyetujui akun dengan peran utama + peran tambahan
+    const invalidApproveRes = await app.request(`/api/app/pengguna/${regData.user.id}/approve`, {
       method: 'POST',
       headers: {
         Authorization: 'Bearer tok-admin',
@@ -49,8 +49,28 @@ describe('Registrasi Manual, Google SSO, Approval Admin & Username Opsional', ()
       },
       body: JSON.stringify({ roles: ['staff', 'finance'] }),
     });
+    expect(invalidApproveRes.status).toBe(400);
+
+    const noPrimaryApproveRes = await app.request(`/api/app/pengguna/${regData.user.id}/approve`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer tok-admin',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ roles: ['admin', 'pic_project'] }),
+    });
+    expect(noPrimaryApproveRes.status).toBe(400);
+
+    const approveRes = await app.request(`/api/app/pengguna/${regData.user.id}/approve`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer tok-admin',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ roles: ['staff', 'pic_project'] }),
+    });
     expect(approveRes.status).toBe(200);
-    expect((await approveRes.json()).user.roles).toEqual(['staff', 'finance']);
+    expect((await approveRes.json()).user.roles).toEqual(['staff', 'pic_project']);
 
     // 4. Login pakai email -> berhasil
     const emailLogin = await app.request('/api/app/auth/login', {

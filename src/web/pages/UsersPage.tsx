@@ -1,4 +1,10 @@
-import { ROLES, type RoleCode } from '@shared/permissions';
+import {
+  ADDON_ROLES,
+  PRIMARY_ROLES,
+  type PrimaryRoleCode,
+  type RoleCode,
+  validateRoleSelection,
+} from '@shared/permissions';
 import { useCallback, useEffect, useState } from 'react';
 import { ROLE_LABELS } from '../role-labels';
 
@@ -16,24 +22,53 @@ interface ManagedUser {
 }
 
 function RoleChoices({ user, defaultRoles }: { user: ManagedUser; defaultRoles: RoleCode[] }) {
+  const defaultPrimary =
+    PRIMARY_ROLES.find((role) => defaultRoles.includes(role)) ?? 'staff';
+
   return (
-    <fieldset className="min-w-0 space-y-1">
+    <fieldset className="min-w-0 space-y-2">
       <legend className="text-xs font-medium text-[#172D36]">Peran untuk {user.display_name}</legend>
-      <div className="flex flex-wrap gap-2">
-        {ROLES.map((role) => (
-          <label
-            key={role}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#D8E2E7] bg-[#F4F7F8] px-2.5 py-1.5 text-xs"
-          >
-            <input
-              type="checkbox"
-              name="roles"
-              value={role}
-              defaultChecked={defaultRoles.includes(role)}
-            />
-            {ROLE_LABELS[role]}
-          </label>
-        ))}
+      <div className="space-y-1">
+        <div className="text-[11px] font-medium text-[#52656D]">
+          Peran Utama (wajib pilih salah satu)
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {PRIMARY_ROLES.map((role) => (
+            <label
+              key={role}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#D8E2E7] bg-[#F4F7F8] px-2.5 py-1.5 text-xs"
+            >
+              <input
+                type="radio"
+                name="primary_role"
+                value={role}
+                defaultChecked={defaultPrimary === role}
+              />
+              {ROLE_LABELS[role]}
+            </label>
+          ))}
+        </div>
+      </div>
+      <div className="space-y-1">
+        <div className="text-[11px] font-medium text-[#52656D]">
+          Peran Tambahan (opsional, bebas)
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {ADDON_ROLES.map((role) => (
+            <label
+              key={role}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#D8E2E7] bg-[#F4F7F8] px-2.5 py-1.5 text-xs"
+            >
+              <input
+                type="checkbox"
+                name="addon_roles"
+                value={role}
+                defaultChecked={defaultRoles.includes(role)}
+              />
+              {ROLE_LABELS[role]}
+            </label>
+          ))}
+        </div>
       </div>
     </fieldset>
   );
@@ -54,7 +89,8 @@ export function UsersPage() {
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
-  const [selectedRoles, setSelectedRoles] = useState<RoleCode[]>(['staff']);
+  const [selectedPrimaryRole, setSelectedPrimaryRole] = useState<PrimaryRoleCode>('staff');
+  const [selectedAddonRoles, setSelectedAddonRoles] = useState<RoleCode[]>([]);
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -78,16 +114,18 @@ export function UsersPage() {
     void loadUsers();
   }, [loadUsers]);
 
-  function toggleRole(role: RoleCode) {
-    setSelectedRoles((prev) =>
+  function toggleAddonRole(role: RoleCode) {
+    setSelectedAddonRoles((prev) =>
       prev.includes(role) ? prev.filter((r) => r !== role) : [...prev, role],
     );
   }
 
   async function handleCreateUser(e: React.FormEvent) {
     e.preventDefault();
-    if (selectedRoles.length === 0) {
-      setError('Pilih minimal satu peran.');
+    const roles: RoleCode[] = [selectedPrimaryRole, ...selectedAddonRoles];
+    const check = validateRoleSelection(roles);
+    if (!check.ok) {
+      setError(check.message);
       return;
     }
     setError('');
@@ -99,7 +137,7 @@ export function UsersPage() {
         email,
         username,
         display_name: displayName,
-        roles: selectedRoles,
+        roles,
       }),
     });
     const data = await res.json();
@@ -114,7 +152,8 @@ export function UsersPage() {
     setEmail('');
     setUsername('');
     setDisplayName('');
-    setSelectedRoles(['staff']);
+    setSelectedPrimaryRole('staff');
+    setSelectedAddonRoles([]);
     await loadUsers();
   }
 
@@ -194,10 +233,16 @@ export function UsersPage() {
 
   function submitRoles(e: React.FormEvent<HTMLFormElement>, user: ManagedUser, approve: boolean) {
     e.preventDefault();
-    const values = new FormData(e.currentTarget).getAll('roles');
-    const roles = ROLES.filter((role) => values.includes(role));
-    if (roles.length === 0) {
-      setError('Pilih minimal satu peran.');
+    const formData = new FormData(e.currentTarget);
+    const primaryValue = formData.get('primary_role');
+    const addonValues = formData.getAll('addon_roles');
+    const roles: RoleCode[] = [
+      ...PRIMARY_ROLES.filter((role) => role === primaryValue),
+      ...ADDON_ROLES.filter((role) => addonValues.includes(role)),
+    ];
+    const check = validateRoleSelection(roles);
+    if (!check.ok) {
+      setError(check.message);
       return;
     }
     void saveUserAction(approve ? `${user.id}/approve` : user.id, approve ? 'POST' : 'PATCH', roles);
@@ -332,20 +377,48 @@ export function UsersPage() {
             className="rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm"
           />
         </div>
-        <div className="flex flex-wrap gap-2">
-          {ROLES.map((role) => (
-            <label
-              key={role}
-              className="inline-flex items-center gap-1.5 text-xs bg-[#F4F7F8] px-2.5 py-1.5 rounded-lg border border-[#D8E2E7] cursor-pointer"
-            >
-              <input
-                type="checkbox"
-                checked={selectedRoles.includes(role)}
-                onChange={() => toggleRole(role)}
-              />
-              {ROLE_LABELS[role]}
-            </label>
-          ))}
+        <div className="space-y-2">
+          <div className="space-y-1">
+            <div className="text-xs font-medium text-[#52656D]">
+              Peran Utama (wajib pilih salah satu)
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {PRIMARY_ROLES.map((role) => (
+                <label
+                  key={role}
+                  className="inline-flex items-center gap-1.5 text-xs bg-[#F4F7F8] px-2.5 py-1.5 rounded-lg border border-[#D8E2E7] cursor-pointer"
+                >
+                  <input
+                    type="radio"
+                    name="create_primary_role"
+                    checked={selectedPrimaryRole === role}
+                    onChange={() => setSelectedPrimaryRole(role)}
+                  />
+                  {ROLE_LABELS[role]}
+                </label>
+              ))}
+            </div>
+          </div>
+          <div className="space-y-1">
+            <div className="text-xs font-medium text-[#52656D]">
+              Peran Tambahan (opsional, bebas)
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {ADDON_ROLES.map((role) => (
+                <label
+                  key={role}
+                  className="inline-flex items-center gap-1.5 text-xs bg-[#F4F7F8] px-2.5 py-1.5 rounded-lg border border-[#D8E2E7] cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedAddonRoles.includes(role)}
+                    onChange={() => toggleAddonRole(role)}
+                  />
+                  {ROLE_LABELS[role]}
+                </label>
+              ))}
+            </div>
+          </div>
         </div>
         <button
           type="submit"

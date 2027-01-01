@@ -1,7 +1,13 @@
 import { Hono } from 'hono';
 import { deleteCookie, setCookie } from 'hono/cookie';
 import { z } from 'zod';
-import { PERMISSIONS, ROLES, type RoleCode, SUPERADMIN_ROLE } from '../../shared/permissions.js';
+import {
+  PERMISSIONS,
+  ROLES,
+  type RoleCode,
+  SUPERADMIN_ROLE,
+  validateRoleSelection,
+} from '../../shared/permissions.js';
 import { MIN_PASSWORD_LENGTH } from '../access/crypto.js';
 import { googleTokensSchema, verifyGoogleIdentity } from '../access/google.js';
 import {
@@ -715,6 +721,17 @@ export function createAccessRoutes(
         422,
       );
     }
+    const roleCheck = validateRoleSelection(parsed.data.roles);
+    if (!roleCheck.ok) {
+      return c.json(
+        {
+          code: 'INVALID_ROLE_COMBINATION',
+          message: roleCheck.message,
+          request_id: c.res.headers.get('X-Request-Id') ?? '',
+        },
+        400,
+      );
+    }
     const actor = c.get('actor');
     const created = store.createInvitation({
       email: parsed.data.email,
@@ -739,6 +756,13 @@ export function createAccessRoutes(
       return c.json(
         { code: 'VALIDATION_ERROR', message: 'Data pengguna tidak valid.', request_id: reqId },
         422,
+      );
+    }
+    const roleCheck = validateRoleSelection(parsed.data.roles);
+    if (!roleCheck.ok) {
+      return c.json(
+        { code: 'INVALID_ROLE_COMBINATION', message: roleCheck.message, request_id: reqId },
+        400,
       );
     }
     const actor = c.get('actor');
@@ -770,6 +794,15 @@ export function createAccessRoutes(
         { code: 'VALIDATION_ERROR', message: 'Data pembaruan tidak valid.', request_id: reqId },
         422,
       );
+    }
+    if (parsed.data.roles) {
+      const roleCheck = validateRoleSelection(parsed.data.roles);
+      if (!roleCheck.ok) {
+        return c.json(
+          { code: 'INVALID_ROLE_COMBINATION', message: roleCheck.message, request_id: reqId },
+          400,
+        );
+      }
     }
     const actor = c.get('actor');
     const updated = store.updateUser(
@@ -840,6 +873,15 @@ export function createAccessRoutes(
         { code: 'VALIDATION_ERROR', message: 'Daftar peran tidak valid.', request_id: reqId },
         422,
       );
+    }
+    if (parsed.data.roles) {
+      const roleCheck = validateRoleSelection(parsed.data.roles);
+      if (!roleCheck.ok) {
+        return c.json(
+          { code: 'INVALID_ROLE_COMBINATION', message: roleCheck.message, request_id: reqId },
+          400,
+        );
+      }
     }
     const actor = c.get('actor');
     const res = store.approveUser(actor, id, parsed.data.roles, {

@@ -39,6 +39,12 @@ export const PERMISSIONS = [
 
 export type PermissionCode = (typeof PERMISSIONS)[number];
 
+export const PRIMARY_ROLES = ['staff', 'sarpras', 'finance', 'kepsek', 'yayasan'] as const;
+export type PrimaryRoleCode = (typeof PRIMARY_ROLES)[number];
+
+export const ADDON_ROLES = ['admin', 'pic_project', 'api_manager'] as const;
+export type AddonRoleCode = (typeof ADDON_ROLES)[number];
+
 export const ROLES = [
   'staff',
   'finance',
@@ -51,6 +57,33 @@ export const ROLES = [
 ] as const;
 
 export type RoleCode = (typeof ROLES)[number];
+
+const PRIMARY_ROLE_SET: ReadonlySet<RoleCode> = new Set<RoleCode>(PRIMARY_ROLES);
+
+export function isPrimaryRole(role: RoleCode): role is PrimaryRoleCode {
+  return PRIMARY_ROLE_SET.has(role);
+}
+
+export function validateRoleSelection(
+  roles: readonly RoleCode[],
+): { ok: true } | { ok: false; message: string } {
+  const uniqueRoles = Array.from(new Set(roles));
+  const primaryRoles = uniqueRoles.filter((role) => PRIMARY_ROLE_SET.has(role));
+
+  if (primaryRoles.length === 0) {
+    return {
+      ok: false,
+      message: 'Wajib memilih tepat satu peran utama (Staf, Sarpras, Finance, Kepsek, atau Yayasan).',
+    };
+  }
+  if (primaryRoles.length > 1) {
+    return {
+      ok: false,
+      message: 'Hanya boleh memilih satu peran utama (Staf, Sarpras, Finance, Kepsek, atau Yayasan).',
+    };
+  }
+  return { ok: true };
+}
 
 export const SUPERADMIN_ROLE = 'superadmin' as const;
 export type SuperadminRoleCode = typeof SUPERADMIN_ROLE;
