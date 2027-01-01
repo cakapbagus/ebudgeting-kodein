@@ -1,5 +1,6 @@
 import { ROLES, type RoleCode } from '@shared/permissions';
 import { useCallback, useEffect, useState } from 'react';
+import { ROLE_LABELS } from '../role-labels';
 
 interface ManagedUser {
   id: string;
@@ -30,7 +31,7 @@ function RoleChoices({ user, defaultRoles }: { user: ManagedUser; defaultRoles: 
               value={role}
               defaultChecked={defaultRoles.includes(role)}
             />
-            {role}
+            {ROLE_LABELS[role]}
           </label>
         ))}
       </div>
@@ -106,7 +107,7 @@ export function UsersPage() {
       return;
     }
     setTempPasswordBanner({
-      label: `Password sementara untuk ${data.user.username} (wajib diganti saat login pertama):`,
+      label: `Password sementara untuk ${data.user.username ?? data.user.email} (wajib diganti saat login pertama):`,
       password: data.temp_password,
     });
     setEmail('');
@@ -292,16 +293,16 @@ export function UsersPage() {
           />
           <input
             type="text"
-            required
-            placeholder="Username"
+            aria-label="Username (opsional)"
+            placeholder="Username (opsional)"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             className="rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm"
           />
           <input
             type="text"
-            required
-            placeholder="Nama Tampilan"
+            aria-label="Nama tampilan (opsional)"
+            placeholder="Nama tampilan (opsional)"
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
             className="rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm"
@@ -318,7 +319,7 @@ export function UsersPage() {
                 checked={selectedRoles.includes(role)}
                 onChange={() => toggleRole(role)}
               />
-              {role}
+              {ROLE_LABELS[role]}
             </label>
           ))}
         </div>
@@ -350,7 +351,7 @@ export function UsersPage() {
                   <td className="px-4 py-3">
                     <div className="font-medium text-[#172D36]">{u.display_name}</div>
                     <div className="text-xs text-[#52656D]">
-                      {u.username} · {u.email}
+                      {u.username ? `${u.username} · ${u.email}` : u.email}
                     </div>
                   </td>
                   <td className="px-4 py-3">
@@ -360,7 +361,7 @@ export function UsersPage() {
                           key={r}
                           className="text-xs px-2 py-0.5 rounded bg-[#EBF3F2] text-[#00645C]"
                         >
-                          {r}
+                          {ROLE_LABELS[r]}
                         </span>
                       ))}
                     </div>
@@ -393,13 +394,6 @@ export function UsersPage() {
                       >
                         Reset Password
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleRevokeSessions(u)}
-                        className="text-xs px-2.5 py-1 rounded border border-red-200 text-red-700 hover:bg-red-50"
-                      >
-                        Cabut Sesi
-                      </button>
                       {u.status !== 'pending' && (
                         <button
                           type="button"
@@ -410,6 +404,13 @@ export function UsersPage() {
                           Edit Peran
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => void handleRevokeSessions(u)}
+                        className="text-xs px-2.5 py-1 rounded border border-red-200 text-red-700 hover:bg-red-50"
+                      >
+                        Cabut Sesi
+                      </button>
                       <button
                         type="button"
                         disabled={savingUser}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { getRoleLabel } from '../role-labels';
 
 interface ForensicEntry {
   seq: number;
@@ -209,7 +210,7 @@ export function AuditPage() {
                   <td className="px-3 py-2.5 font-mono whitespace-nowrap">{e.occurredAt}</td>
                   <td className="px-3 py-2.5">
                     <div className="font-medium text-[#172D36]">{e.actorUsername}</div>
-                    <div className="text-[#52656D]">{e.actorRole}</div>
+                      <div className="text-[#52656D]">{getRoleLabel(e.actorRole)}</div>
                   </td>
                   <td className="px-3 py-2.5">
                     <div className="font-mono font-medium text-[#172D36]">{e.action}</div>

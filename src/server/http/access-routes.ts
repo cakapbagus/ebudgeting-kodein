@@ -60,8 +60,12 @@ const changePasswordSchema = z.object({
 
 const createUserSchema = z.object({
   email: z.string().email(),
-  username: z.string().trim().min(3).max(40),
-  display_name: z.string().trim().min(1).max(100),
+  username: z
+    .string()
+    .trim()
+    .pipe(z.union([z.literal(''), z.string().min(3).max(40)]))
+    .optional(),
+  display_name: z.string().trim().max(100).optional(),
   roles: z.array(z.enum(ROLES)).min(1),
 });
 

@@ -7,6 +7,7 @@ import { AccountPage } from '../pages/AccountPage';
 import { AuditPage } from '../pages/AuditPage';
 import { LoginPage, type SessionInfo } from '../pages/LoginPage';
 import { UsersPage } from '../pages/UsersPage';
+import { ROLE_LABELS } from '../role-labels';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -16,17 +17,6 @@ const queryClient = new QueryClient({
     },
   },
 });
-
-const ROLE_LABELS: Record<RoleCode, string> = {
-  staff: 'Staf',
-  sarpras: 'Kabid Sarpras',
-  finance: 'Finance',
-  kepsek: 'Kepala Sekolah',
-  yayasan: 'Yayasan',
-  pic_project: 'PIC Proyek',
-  admin: 'Administrator',
-  api_manager: 'Pengelola Integrasi',
-};
 
 const NAV_ITEMS = [
   { path: '/', label: 'Beranda', check: () => true },

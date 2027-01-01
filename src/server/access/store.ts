@@ -1346,16 +1346,18 @@ export class AccessStore {
 
   createUser(
     actor: ActorContext,
-    input: { email: string; username: string; displayName: string; roles: RoleCode[] },
+    input: { email: string; username?: string; displayName?: string; roles: RoleCode[] },
     meta?: RequestMeta,
   ): { user: ReturnType<AccessStore['toSafeUser']>; tempPassword: string } | { error: string } {
     const email = input.email.trim().toLowerCase();
-    const username = input.username.trim().toLowerCase();
-    if (username.includes('@') || username === 'superadmin') {
+    const username = input.username?.trim().toLowerCase() || undefined;
+    if (username?.includes('@') || username === 'superadmin') {
       return { error: 'Username tidak valid atau dicadangkan.' };
     }
     const dup = [...this.users.values()].find(
-      (u) => u.email.toLowerCase() === email || u.username?.toLowerCase() === username,
+      (u) =>
+        u.email.toLowerCase() === email ||
+        (username !== undefined && u.username?.toLowerCase() === username),
     );
     if (dup) {
       return { error: 'Email atau username sudah terdaftar.' };
@@ -1365,7 +1367,7 @@ export class AccessStore {
       id: crypto.randomUUID(),
       email,
       username,
-      displayName: input.displayName.trim(),
+      displayName: input.displayName?.trim() || email.split('@')[0] || email,
       status: 'active',
       roles: [...input.roles],
       mfaVerified: false,

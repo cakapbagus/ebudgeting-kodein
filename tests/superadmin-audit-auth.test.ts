@@ -109,6 +109,32 @@ describe('Superadmin via ENV, Auth Login/TOTP, User Management & Forensic Audit'
       };
       expect(created.temp_password.length).toBeGreaterThanOrEqual(10);
 
+      for (const { email, optionalFields } of [
+        { email: 'tanpa.profil@sekolah.sch.id', optionalFields: {} },
+        {
+          email: 'profil.kosong@sekolah.sch.id',
+          optionalFields: { username: '  ', display_name: '  ' },
+        },
+      ]) {
+        const response = await app.request('/api/app/pengguna', {
+          method: 'POST',
+          headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, roles: ['staff'], ...optionalFields }),
+        });
+        expect(response.status).toBe(201);
+        const account = await response.json();
+        expect(account.user.username).toBeFalsy();
+        expect(account.user.display_name).toBe(email.split('@')[0]);
+
+        const login = await app.request('/api/app/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier: email, password: account.temp_password }),
+        });
+        expect(login.status).toBe(200);
+        expect((await login.json()).requires_password_change).toBe(true);
+      }
+
       // 7. User baru login dengan temp_password -> wajib ganti password
       const userLogin = await app.request('/api/app/auth/login', {
         method: 'POST',
