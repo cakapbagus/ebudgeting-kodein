@@ -54,7 +54,7 @@ it('mengizinkan email berbeda, menolak tautan ganda, dan masuk ke akun pemilik s
     expect((await request('akun/google', 'POST', 'tok-admin')).status).toBe(409);
     const linkedLogin = await request('auth/google', 'POST');
     expect(linkedLogin.status).toBe(200);
-    expect(await linkedLogin.json()).toMatchObject({ profile: { id: user.id, email: user.email } });
+    expect(await linkedLogin.json()).toMatchObject({ profile: { id: user.id, username: user.username } });
 
     const passwordHash = user.passwordHash;
     user.passwordHash = undefined;
@@ -63,10 +63,6 @@ it('mengizinkan email berbeda, menolak tautan ganda, dan masuk ke akun pemilik s
     expect((await request('akun/google', 'DELETE', 'tok-staff')).status).toBe(200);
     expect(user.googleLinked).toBe(false);
     expect(user.googleSubject).toBeUndefined();
-    email = user.email.toUpperCase();
-    const login = await request('auth/google', 'POST');
-    expect(login.status).toBe(403);
-    expect(await login.json()).toMatchObject({ code: 'GOOGLE_NOT_LINKED' });
     expect((await request('akun/google', 'POST', 'tok-admin')).status).toBe(200);
     const reassignedLogin = await request('auth/google', 'POST');
     expect(reassignedLogin.status).toBe(200);

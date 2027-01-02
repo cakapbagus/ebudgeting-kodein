@@ -284,7 +284,9 @@ function AppShell({
             <p className="truncate font-semibold text-[#172D36]">
               {session.profile?.display_name ?? 'Pengguna'}
             </p>
-            <p className="truncate text-[#475D68]">{session.profile?.email}</p>
+            <p className="truncate text-[#475D68]">
+              {session.profile?.username ? `@${session.profile.username}` : 'Google SSO'}
+            </p>
             <button
               type="button"
               onClick={() => void onLogout()}
@@ -455,7 +457,9 @@ function AppShell({
               <p className="truncate font-semibold text-[#172D36]">
                 {session.profile?.display_name ?? 'Pengguna'}
               </p>
-              <p className="truncate text-[#475D68]">{session.profile?.email}</p>
+              <p className="truncate text-[#475D68]">
+                {session.profile?.username ? `@${session.profile.username}` : 'Google SSO'}
+              </p>
               <button
                 type="button"
                 onClick={() => {

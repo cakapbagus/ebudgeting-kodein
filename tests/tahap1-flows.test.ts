@@ -305,7 +305,6 @@ describe('Tahap 1: Penyelarasan Alur Web App sesuai PRD v1.7', () => {
         sessionToken: 'tok-admin',
       },
       {
-        email: 'fin.baru@kodein.sch.id',
         username: 'fin.baru',
         displayName: 'Finance Baru',
         roles: ['finance'],

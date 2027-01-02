@@ -37,7 +37,6 @@ export interface RequestMeta {
 
 export interface UserProfile {
   id: string;
-  email: string;
   username?: string;
   displayName: string;
   status: 'active' | 'inactive' | 'pending' | 'rejected' | 'archived';
@@ -64,18 +63,6 @@ export interface SuperadminMfaState {
   totpPendingSecretEncrypted?: string;
   recoveryCodeHashes: string[];
   pendingRecoveryCodeHashes: string[];
-}
-
-export interface InvitationRecord {
-  id: string;
-  email: string;
-  tokenHash: string;
-  roles: RoleCode[];
-  issuedBy: string;
-  expiresAt: string;
-  usedBy?: string;
-  usedAt?: string;
-  revokedAt?: string;
 }
 
 export interface DelegationRecord {
@@ -125,7 +112,6 @@ export function isTestEnvironment(): boolean {
 export class AccessStore {
   users = new Map<string, UserProfile>();
   sessions = new Map<string, SessionRecord>();
-  invitations = new Map<string, InvitationRecord>();
   delegations = new Map<string, DelegationRecord>();
   auditLog: Array<{ actorId: string; action: string; targetId: string; at: string }> = [];
   forensicAudit = new ForensicAuditTrail();
@@ -171,24 +157,21 @@ export class AccessStore {
     return undefined;
   }
 
-  getSuperadminConfig(): { username: string; email: string; passwordHash: string } | null {
+  getSuperadminConfig(): { username: string; passwordHash: string } | null {
     const rawUsername = process.env.SUPERADMIN_USERNAME?.trim().toLowerCase();
-    const email = process.env.SUPERADMIN_EMAIL?.trim().toLowerCase();
     const passwordHash = process.env.SUPERADMIN_PASSWORD_HASH?.trim();
-    if (!passwordHash || (!rawUsername && !email)) {
+    if (!passwordHash || !rawUsername) {
       return null;
     }
-    const username = rawUsername || 'superadmin';
-    if (username.includes('@')) {
+    if (rawUsername.includes('@')) {
       return null;
     }
-    return { username, email: email || `${username}@system.local`, passwordHash };
+    return { username: rawUsername, passwordHash };
   }
 
-  private buildSuperadminProfile(cfg: { username: string; email: string }): UserProfile {
+  private buildSuperadminProfile(cfg: { username: string }): UserProfile {
     return {
       id: SUPERADMIN_USER_ID,
-      email: cfg.email,
       username: cfg.username,
       displayName: 'Superadmin Sistem',
       status: 'active',
@@ -236,7 +219,6 @@ export class AccessStore {
         activeRole: 'staff',
         user: {
           id: 'u-staff-1',
-          email: 'staf@sekolah.sch.id',
           username: 'staf1',
           displayName: 'Budi Staf',
           status: 'active',
@@ -252,7 +234,6 @@ export class AccessStore {
         activeRole: 'sarpras',
         user: {
           id: 'u-sarpras-1',
-          email: 'sarpras@sekolah.sch.id',
           username: 'sarpras1',
           displayName: 'Siti Kabid Sarpras',
           status: 'active',
@@ -268,7 +249,6 @@ export class AccessStore {
         activeRole: 'finance',
         user: {
           id: 'u-finance-1',
-          email: 'finance@sekolah.sch.id',
           username: 'finance1',
           displayName: 'Andi Finance',
           status: 'active',
@@ -284,7 +264,6 @@ export class AccessStore {
         activeRole: 'kepsek',
         user: {
           id: 'u-kepsek-1',
-          email: 'kepsek@sekolah.sch.id',
           username: 'kepsek1',
           displayName: 'Dewi Kepsek',
           status: 'active',
@@ -301,7 +280,6 @@ export class AccessStore {
         activeRole: 'yayasan',
         user: {
           id: 'u-yayasan-1',
-          email: 'yayasan@sekolah.sch.id',
           username: 'yayasan1',
           displayName: 'Hendra Yayasan',
           status: 'active',
@@ -317,7 +295,6 @@ export class AccessStore {
         activeRole: 'pic_project',
         user: {
           id: 'u-pic-1',
-          email: 'pic@sekolah.sch.id',
           username: 'pic1',
           displayName: 'Riko PIC Proyek',
           status: 'active',
@@ -331,7 +308,6 @@ export class AccessStore {
         activeRole: 'admin',
         user: {
           id: 'u-admin-1',
-          email: 'admin@sekolah.sch.id',
           username: 'admin1',
           displayName: 'Rina Admin',
           status: 'active',
@@ -345,7 +321,6 @@ export class AccessStore {
         activeRole: 'api_manager',
         user: {
           id: 'u-apimanager-1',
-          email: 'integrasi@sekolah.sch.id',
           username: 'integrasi1',
           displayName: 'Tono Integrasi',
           status: 'active',
@@ -519,91 +494,6 @@ export class AccessStore {
     return { allowed: false, reason: 'Izin tidak mencukupi.' };
   }
 
-  createInvitation(input: {
-    email: string;
-    roles: RoleCode[];
-    issuedBy: string;
-    expiresAt: string;
-  }) {
-    const rawToken = `inv-${crypto.randomUUID()}`;
-    const record: InvitationRecord = {
-      id: crypto.randomUUID(),
-      email: input.email.toLowerCase(),
-      tokenHash: hashToken(rawToken),
-      roles: input.roles,
-      issuedBy: input.issuedBy,
-      expiresAt: input.expiresAt,
-    };
-    this.invitations.set(record.id, record);
-    this.auditLog.push({
-      actorId: input.issuedBy,
-      action: 'invitation.create',
-      targetId: record.id,
-      at: new Date().toISOString(),
-    });
-    return { record, rawToken };
-  }
-
-  redeemInvitation(input: {
-    rawToken: string;
-    email: string;
-    username: string;
-    displayName: string;
-    googleSubject?: string;
-    now?: Date;
-  }) {
-    const hash = hashToken(input.rawToken);
-    const inv = [...this.invitations.values()].find((item) => item.tokenHash === hash);
-    if (!inv) {
-      return { error: 'Undangan tidak valid.' };
-    }
-    if (inv.revokedAt || inv.usedAt) {
-      return { error: 'Undangan sudah digunakan atau dicabut.' };
-    }
-    const now = input.now ?? new Date();
-    if (now.getTime() > new Date(inv.expiresAt).getTime()) {
-      return { error: 'Undangan sudah kedaluwarsa.' };
-    }
-    if (inv.email !== input.email.toLowerCase()) {
-      return { error: 'Email tidak cocok dengan undangan.' };
-    }
-    if (input.username.includes('@')) {
-      return { error: 'Username tidak boleh menyerupai alamat email.' };
-    }
-
-    const existing = [...this.users.values()].find((u) => u.email === inv.email);
-    if (existing?.status === 'archived') {
-      return { error: 'Akun tidak aktif.' };
-    }
-    const profile: UserProfile = existing ?? {
-      id: crypto.randomUUID(),
-      email: inv.email,
-      username: input.username.toLowerCase(),
-      displayName: input.displayName,
-      status: 'active',
-      roles: inv.roles,
-      mfaVerified: false,
-      googleLinked: Boolean(input.googleSubject),
-      googleSubject: input.googleSubject,
-    };
-
-    this.users.set(profile.id, profile);
-    this.persistence?.persistUser(profile);
-    inv.usedBy = profile.id;
-    inv.usedAt = now.toISOString();
-
-    const session = this.createSessionRecord(
-      profile.id,
-      profile.roles[0] ?? 'staff',
-      false,
-      now.getTime(),
-      `tok-${crypto.randomUUID()}`,
-      isTestEnvironment(),
-    );
-
-    return { profile, sessionToken: session.token };
-  }
-
   loginWithPassword(
     identifier: string,
     password: string,
@@ -676,7 +566,7 @@ export class AccessStore {
     if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
       this.forensicAudit.append({
         actorId: user?.id ?? 'anonymous',
-        actorUsername: user?.username ?? user?.email ?? normalized,
+        actorUsername: user?.username ?? normalized,
         actorRole: user?.roles[0] ?? 'anonymous',
         action: 'auth.login',
         targetId: user?.id ?? normalized,
@@ -691,7 +581,7 @@ export class AccessStore {
     if (user.status === 'pending') {
       this.forensicAudit.append({
         actorId: user.id,
-        actorUsername: user.username ?? user.email,
+        actorUsername: user.username ?? user.displayName,
         actorRole: user.roles[0] ?? 'staff',
         action: 'auth.login',
         targetId: user.id,
@@ -709,7 +599,7 @@ export class AccessStore {
     if (user.status === 'rejected') {
       this.forensicAudit.append({
         actorId: user.id,
-        actorUsername: user.username ?? user.email,
+        actorUsername: user.username ?? user.displayName,
         actorRole: user.roles[0] ?? 'staff',
         action: 'auth.login',
         targetId: user.id,
@@ -729,7 +619,7 @@ export class AccessStore {
     if (user.status !== 'active') {
       this.forensicAudit.append({
         actorId: user.id,
-        actorUsername: user.username ?? user.email,
+        actorUsername: user.username ?? user.displayName,
         actorRole: user.roles[0] ?? 'staff',
         action: 'auth.login',
         targetId: user.id,
@@ -752,7 +642,7 @@ export class AccessStore {
     );
     this.forensicAudit.append({
       actorId: user.id,
-      actorUsername: user.username ?? user.email,
+      actorUsername: user.username ?? user.displayName,
       actorRole: activeRole,
       action: 'auth.login',
       targetId: user.id,
@@ -775,80 +665,8 @@ export class AccessStore {
     };
   }
 
-  registerManual(
-    input: {
-      email: string;
-      displayName: string;
-      password: string;
-      username?: string;
-      requestedRole?: RoleCode;
-    },
-    meta?: RequestMeta,
-  ): { user: ReturnType<AccessStore['toSafeUser']> } | { error: string } {
-    const email = input.email.trim().toLowerCase();
-    const rawUsername = input.username?.trim().toLowerCase();
-    const username = rawUsername && rawUsername.length > 0 ? rawUsername : undefined;
-
-    if (input.password.length < MIN_PASSWORD_LENGTH) {
-      return { error: `Password minimal ${MIN_PASSWORD_LENGTH} karakter.` };
-    }
-    if (username) {
-      if (username.length < 3 || username.length > 40 || username.includes('@') || username === 'superadmin') {
-        return { error: 'Username harus 3–40 karakter, tanpa @, dan tidak boleh superadmin.' };
-      }
-    }
-
-    const dupEmail = [...this.users.values()].find((u) => u.email.toLowerCase() === email);
-    if (dupEmail) {
-      return { error: 'Email sudah terdaftar.' };
-    }
-    if (username) {
-      const dupUsername = [...this.users.values()].find(
-        (u) => u.username && u.username.toLowerCase() === username,
-      );
-      if (dupUsername) {
-        return { error: 'Username sudah digunakan.' };
-      }
-    }
-
-    const profile: UserProfile = {
-      id: crypto.randomUUID(),
-      email,
-      username,
-      displayName: input.displayName.trim(),
-      status: 'pending',
-      roles: [input.requestedRole ?? 'staff'],
-      mfaVerified: false,
-      googleLinked: false,
-      passwordHash: hashPassword(input.password),
-      mustChangePassword: false,
-      totpEnabled: false,
-    };
-    this.users.set(profile.id, profile);
-    this.persistence?.persistUser(profile);
-
-    this.forensicAudit.append({
-      actorId: profile.id,
-      actorUsername: profile.username ?? profile.email,
-      actorRole: profile.roles[0] ?? 'staff',
-      action: 'auth.register.manual',
-      targetId: profile.id,
-      outcome: 'success',
-      ip: meta?.ip,
-      userAgent: meta?.userAgent,
-      afterSummary: {
-        email: profile.email,
-        username: profile.username ?? null,
-        status: profile.status,
-        requested_role: profile.roles[0],
-      },
-    });
-
-    return { user: this.toSafeUser(profile) };
-  }
-
   async registerOrLoginGoogle(
-    input: { email: string; subject: string; displayName?: string },
+    input: { email?: string; subject: string; displayName?: string },
     meta?: RequestMeta,
   ): Promise<
     | {
@@ -869,27 +687,21 @@ export class AccessStore {
         code: 'ACCOUNT_PENDING' | 'ACCOUNT_REJECTED' | 'ACCOUNT_INACTIVE' | 'GOOGLE_NOT_LINKED' | 'ACCOUNT_REFRESH_REQUIRED';
       }
   > {
-    const email = input.email.trim().toLowerCase();
-    const persisted = this.persistence && (
-      (await this.persistence.readGoogleLink({ subject: input.subject })) ??
-      (await this.persistence.readGoogleLink({ email }))
-    );
+    const persisted = this.persistence
+      ? await this.persistence.readGoogleLink({ subject: input.subject })
+      : undefined;
     const existing = this.persistence
       ? (persisted && this.users.get(persisted.id))
-      : ([...this.users.values()].find((u) => u.googleSubject === input.subject) ??
-        [...this.users.values()].find((u) => u.email.toLowerCase() === email));
+      : [...this.users.values()].find((u) => u.googleSubject === input.subject);
     if (this.persistence && (persisted?.id !== existing?.id || persisted?.status !== existing?.status)) {
       return { error: 'Data akun sedang diperbarui. Silakan coba lagi.', code: 'ACCOUNT_REFRESH_REQUIRED' };
     }
 
     if (!existing) {
-      if (this.getSuperadminConfig()?.email.toLowerCase() === email) {
-        return { error: 'Akun ini tidak mendukung Google SSO.', code: 'ACCOUNT_INACTIVE' };
-      }
-      const displayName = input.displayName?.trim() || email.split('@')[0] || 'Pengguna Google';
+      const displayName =
+        input.displayName?.trim() || input.email?.split('@')[0]?.trim() || 'Pengguna Google';
       const profile: UserProfile = {
         id: crypto.randomUUID(),
-        email,
         username: undefined,
         displayName,
         status: 'pending',
@@ -903,7 +715,7 @@ export class AccessStore {
       this.persistence?.persistUser(profile);
       this.forensicAudit.append({
         actorId: profile.id,
-        actorUsername: profile.email,
+        actorUsername: profile.displayName,
         actorRole: 'staff',
         action: 'auth.register.google',
         targetId: profile.id,
@@ -911,7 +723,7 @@ export class AccessStore {
         ip: meta?.ip,
         userAgent: meta?.userAgent,
         afterSummary: {
-          email: profile.email,
+          display_name: profile.displayName,
           google_linked: true,
           status: 'pending',
         },
@@ -966,7 +778,7 @@ export class AccessStore {
     );
     this.forensicAudit.append({
       actorId: existing.id,
-      actorUsername: existing.username ?? existing.email,
+      actorUsername: existing.username ?? existing.displayName,
       actorRole: activeRole,
       action: 'auth.login.google',
       targetId: existing.id,
@@ -1008,7 +820,7 @@ export class AccessStore {
     this.persistence?.persistUser(user);
     this.forensicAudit.append({
       actorId: actor.user.id,
-      actorUsername: actor.user.username ?? actor.user.email,
+      actorUsername: actor.user.username ?? actor.user.displayName,
       actorRole: actor.activeRole,
       action: 'user.registration.approve',
       targetId: user.id,
@@ -1038,7 +850,7 @@ export class AccessStore {
     this.revokeSessionsInternal(user.id);
     this.forensicAudit.append({
       actorId: actor.user.id,
-      actorUsername: actor.user.username ?? actor.user.email,
+      actorUsername: actor.user.username ?? actor.user.displayName,
       actorRole: actor.activeRole,
       action: 'user.registration.reject',
       targetId: user.id,
@@ -1073,23 +885,19 @@ export class AccessStore {
 
   async readOwnGoogleLink(user: UserProfile) {
     if (!this.persistence || user.id === SUPERADMIN_USER_ID) return user.googleLinked;
-    const profile = await this.persistence.readGoogleLink({ email: user.email.toLowerCase() });
+    const profile = await this.persistence.readGoogleLink({ id: user.id });
     return profile?.id === user.id && profile.linked;
   }
 
-  async googleIdentityOwner(identity: { email: string; subject: string }) {
+  async googleIdentityOwner(identity: { subject: string }) {
     if (this.persistence) {
       const owner = await this.persistence.readGoogleLink({ subject: identity.subject });
-      if (owner) return owner.id;
-      const legacy = await this.persistence.readGoogleLink({ email: identity.email });
-      return legacy?.linked && !legacy.subject ? legacy.id : undefined;
+      return owner?.id;
     }
-    return [...this.users.values()].find((user) => user.googleSubject === identity.subject || (
-      user.googleLinked && !user.googleSubject && user.email.toLowerCase() === identity.email
-    ))?.id;
+    return [...this.users.values()].find((user) => user.googleSubject === identity.subject)?.id;
   }
 
-  async updateOwnGoogleLink(actor: ActorContext, identity: { email: string; subject: string } | null, meta?: RequestMeta) {
+  async updateOwnGoogleLink(actor: ActorContext, identity: { subject: string } | null, meta?: RequestMeta) {
     const { user } = actor;
     if (user.id === SUPERADMIN_USER_ID) {
       return { error: 'Akun superadmin tidak mendukung Google SSO.' };
@@ -1116,7 +924,7 @@ export class AccessStore {
     user.googleSubject = identity?.subject;
     this.forensicAudit.append({
       actorId: user.id,
-      actorUsername: user.username ?? user.email,
+      actorUsername: user.username ?? user.displayName,
       actorRole: actor.activeRole,
       action: linked ? 'auth.google.link' : 'auth.google.unlink',
       targetId: user.id,
@@ -1235,7 +1043,7 @@ export class AccessStore {
 
     return {
       secret,
-      otpauthUri: buildTotpUri(secret, actor.user.id === SUPERADMIN_USER_ID ? (actor.user.username ?? 'superadmin') : actor.user.email),
+      otpauthUri: buildTotpUri(secret, actor.user.username ?? actor.user.displayName ?? 'user'),
       recoveryCodes: recovery.plain,
     };
   }
@@ -1447,9 +1255,7 @@ export class AccessStore {
     const { key: sessionKey, session } = found;
     const user =
       session.userId === SUPERADMIN_USER_ID
-        ? this.buildSuperadminProfile(
-            this.getSuperadminConfig() ?? { username: 'superadmin', email: 'superadmin@system.local' },
-          )
+        ? this.buildSuperadminProfile(this.getSuperadminConfig() ?? { username: 'superadmin' })
         : this.users.get(session.userId);
     this.sessions.delete(sessionKey);
     this.persistence?.revokeSession(sessionKey);
@@ -1468,9 +1274,8 @@ export class AccessStore {
   toSafeUser(user: UserProfile) {
     return {
       id: user.id,
-      email: user.email,
       username: user.username ?? null,
-      display_name: user.displayName || user.email.split('@')[0] || user.email,
+      display_name: user.displayName || user.username || 'Pengguna',
       requires_display_name: Boolean(user.mustChangePassword && !user.displayName.trim()),
       status: user.status,
       roles: user.roles,
@@ -1491,27 +1296,29 @@ export class AccessStore {
 
   createUser(
     actor: ActorContext,
-    input: { email: string; username?: string; displayName?: string; roles: RoleCode[] },
+    input: { username: string; displayName?: string; roles: RoleCode[] },
     meta?: RequestMeta,
   ): { user: ReturnType<AccessStore['toSafeUser']>; tempPassword: string } | { error: string } {
-    const email = input.email.trim().toLowerCase();
-    const username = input.username?.trim().toLowerCase() || undefined;
+    const username = input.username.trim().toLowerCase();
     const superUsername = this.getSuperadminConfig()?.username;
-    if (username?.includes('@') || username === 'superadmin' || (superUsername && username === superUsername)) {
+    if (
+      username.length < 3 ||
+      username.length > 40 ||
+      username.includes('@') ||
+      username === 'superadmin' ||
+      (superUsername && username === superUsername)
+    ) {
       return { error: 'Username tidak valid atau dicadangkan.' };
     }
     const dup = [...this.users.values()].find(
-      (u) =>
-        u.email.toLowerCase() === email ||
-        (username !== undefined && u.username?.toLowerCase() === username),
+      (u) => u.username?.toLowerCase() === username,
     );
     if (dup) {
-      return { error: 'Email atau username sudah terdaftar.' };
+      return { error: 'Username sudah terdaftar.' };
     }
     const tempPassword = generateTempPassword(14);
     const profile: UserProfile = {
       id: crypto.randomUUID(),
-      email,
       username,
       displayName: input.displayName?.trim() ?? '',
       status: 'active',
@@ -1534,7 +1341,6 @@ export class AccessStore {
       ip: meta?.ip,
       userAgent: meta?.userAgent,
       afterSummary: {
-        email: profile.email,
         username: profile.username,
         roles: profile.roles,
         status: profile.status,

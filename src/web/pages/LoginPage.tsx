@@ -7,7 +7,6 @@ export interface SessionInfo {
   authenticated: boolean;
   profile?: {
     id: string;
-    email: string;
     username: string | null;
     display_name: string;
     requires_display_name?: boolean;
@@ -227,10 +226,10 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
 
   function handleDownloadRecoveryCodes() {
     if (!totpSetup?.recovery_codes.length) return;
-    const email = session?.profile?.email ?? '';
+    const accountLabel = session?.profile?.username ?? session?.profile?.display_name ?? '';
     const lines = [
       'Anggaran Sekolah KODEIN - MFA Recovery Codes',
-      ...(email ? [`Akun: ${email}`] : []),
+      ...(accountLabel ? [`Akun: ${accountLabel}`] : []),
       `Tanggal: ${new Date().toISOString()}`,
       '',
       'Simpan kode berikut di tempat aman. Setiap kode hanya dapat digunakan satu kali:',
@@ -240,11 +239,11 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
     ];
     const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    const safeEmail = (email || 'user').replace(/[^a-zA-Z0-9@._-]/g, '_');
+    const safeLabel = (accountLabel || 'user').replace(/[^a-zA-Z0-9@._-]/g, '_');
     const siteName = 'ebudgeting-kodein';
     const link = document.createElement('a');
     link.href = url;
-    link.download = `recovery-codes-${safeEmail}-${siteName}.txt`;
+    link.download = `recovery-codes-${safeLabel}-${siteName}.txt`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

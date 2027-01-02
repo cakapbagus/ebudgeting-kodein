@@ -15,7 +15,6 @@ export const appSchema = pgSchema('app');
 export const profiles = appSchema.table('profiles', {
   id: uuid('id').defaultRandom().primaryKey(),
   authId: uuid('auth_id').notNull().unique(),
-  email: text('email').unique(),
   username: text('username').unique(),
   displayName: text('display_name').notNull(),
   status: text('status').notNull().default('pending'),

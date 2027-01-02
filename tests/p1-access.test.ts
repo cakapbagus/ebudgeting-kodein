@@ -9,7 +9,7 @@ describe('P1 Identitas, RBAC, MFA & Delegasi', () => {
     expect(new Set(PERMISSIONS).size).toBe(36);
   });
 
-  it('Undangan sekali pakai: berhasil ditebus sekali dan ditolak saat diulang', async () => {
+  it('Endpoint undangan berbasis email sudah dihapus; pembuatan pengguna cukup username', async () => {
     const store = new AccessStore();
     store.seedDefaultUsers();
     const app = createApp({ accessStore: store });
@@ -21,38 +21,25 @@ describe('P1 Identitas, RBAC, MFA & Delegasi', () => {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        email: 'guru.baru@sekolah.sch.id',
         roles: ['staff'],
         expires_at: '2027-02-01T00:00:00.000Z',
       }),
     });
-    expect(inviteRes.status).toBe(201);
-    const { token } = (await inviteRes.json()) as { token: string };
+    expect(inviteRes.status).toBe(404);
 
-    const redeem1 = await app.request('/api/app/undangan/terima', {
+    const createRes = await app.request('/api/app/pengguna', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: 'Bearer tok-admin',
+        'Content-Type': 'application/json',
+      },
       body: JSON.stringify({
-        token,
-        email: 'guru.baru@sekolah.sch.id',
         username: 'gurubaru',
         display_name: 'Guru Baru',
+        roles: ['staff'],
       }),
     });
-    expect(redeem1.status).toBe(201);
-
-    const redeem2 = await app.request('/api/app/undangan/terima', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        token,
-        email: 'guru.baru@sekolah.sch.id',
-        username: 'gurubaru',
-        display_name: 'Guru Baru',
-        via_google: false,
-      }),
-    });
-    expect(redeem2.status).toBe(409);
+    expect(createRes.status).toBe(201);
   });
 
   it('MFA wajib untuk Finance, Kepsek, Yayasan, dan Admin; akun nonaktif langsung ditolak', async () => {

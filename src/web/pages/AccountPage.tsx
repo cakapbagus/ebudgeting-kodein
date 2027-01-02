@@ -19,13 +19,12 @@ interface DelegationRow {
 interface DelegationCandidate {
   id: string;
   display_name: string;
-  email: string;
+  username: string | null;
   roles: string[];
 }
 
 interface AccountProfile {
   id: string;
-  email: string;
   username: string | null;
   display_name: string;
   active_role: string;
@@ -286,8 +285,10 @@ export function AccountPage() {
           <span className="font-medium text-[#172D36]">{profile.display_name}</span>
         </div>
         <div className="flex justify-between gap-3">
-          <span className="text-[#52656D]">Email</span>
-          <span className="min-w-0 break-all text-right font-mono text-[#172D36]">{profile.email}</span>
+          <span className="text-[#52656D]">Username</span>
+          <span className="min-w-0 break-all text-right font-mono text-[#172D36]">
+            {profile.username ? `@${profile.username}` : 'Belum diatur'}
+          </span>
         </div>
         <div className="flex justify-between">
           <span className="text-[#52656D]">Status MFA (T14)</span>

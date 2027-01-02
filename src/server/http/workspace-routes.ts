@@ -311,7 +311,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
 
     store.forensicAudit.append({
       actorId: actor.user.id,
-      actorUsername: actor.user.username ?? actor.user.email,
+      actorUsername: actor.user.username ?? actor.user.displayName,
       actorRole: actor.activeRole,
       action: 'request.technical_review',
       targetId: res.request.id,
@@ -387,7 +387,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
 
     store.forensicAudit.append({
       actorId: actor.user.id,
-      actorUsername: actor.user.username ?? actor.user.email,
+      actorUsername: actor.user.username ?? actor.user.displayName,
       actorRole: actor.activeRole,
       action: body.stage === 'micro_exception' ? 'request.micro_exception' : 'request.decision',
       targetId: res.request.id,
@@ -511,7 +511,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     if (draft.manualBankAccount) {
       store.forensicAudit.append({
         actorId: actor.user.id,
-        actorUsername: actor.user.username ?? actor.user.email,
+        actorUsername: actor.user.username ?? actor.user.displayName,
         actorRole: actor.activeRole,
         action: 'request.manual_bank_account',
         targetId: draft.id,
@@ -1059,7 +1059,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     }
     store.forensicAudit.append({
       actorId: actor.user.id,
-      actorUsername: actor.user.username ?? actor.user.email,
+      actorUsername: actor.user.username ?? actor.user.displayName,
       actorRole: actor.activeRole,
       action: 'refund.verify',
       targetId: receiptId,
@@ -1156,7 +1156,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     syncPaymentsToRequests(actor.user.id);
     store.forensicAudit.append({
       actorId: actor.user.id,
-      actorUsername: actor.user.username ?? actor.user.email,
+      actorUsername: actor.user.username ?? actor.user.displayName,
       actorRole: actor.activeRole,
       action: 'budget.adjust',
       targetId: res.period.monthStart,
@@ -1652,7 +1652,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     }
     store.forensicAudit.append({
       actorId: actor.user.id,
-      actorUsername: actor.user.username ?? actor.user.email,
+      actorUsername: actor.user.username ?? actor.user.displayName,
       actorRole: actor.activeRole,
       action: 'period.close',
       targetId: body.month_start,
@@ -1695,7 +1695,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     }
     store.forensicAudit.append({
       actorId: actor.user.id,
-      actorUsername: actor.user.username ?? actor.user.email,
+      actorUsername: actor.user.username ?? actor.user.displayName,
       actorRole: actor.activeRole,
       action: body.kind === 'correction' ? 'journal.correction' : 'journal.post',
       targetId: res.journal.id,
@@ -1740,7 +1740,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     const allRequests = [...requests.requests.values()].filter((r) => !r.deletedAt);
     store.forensicAudit.append({
       actorId: actor.user.id,
-      actorUsername: actor.user.username ?? actor.user.email,
+      actorUsername: actor.user.username ?? actor.user.displayName,
       actorRole: actor.activeRole,
       action: 'report.export',
       targetId: `laporan-${todayWibYmd()}`,
@@ -2014,7 +2014,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
       });
       store.forensicAudit.append({
         actorId: actor.user.id,
-        actorUsername: actor.user.username ?? actor.user.email,
+        actorUsername: actor.user.username ?? actor.user.displayName,
         actorRole: actor.activeRole,
         action: 'approval.automation.configure',
         targetId: updated.key,

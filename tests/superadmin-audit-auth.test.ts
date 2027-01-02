@@ -98,7 +98,6 @@ describe('Superadmin via ENV, Auth Login/TOTP, User Management & Forensic Audit'
         method: 'POST',
         headers: { Cookie: cookie, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: 'guru.baru@sekolah.sch.id',
           username: 'gurubaru',
           display_name: 'Guru Baru',
           roles: ['staff'],
@@ -111,10 +110,9 @@ describe('Superadmin via ENV, Auth Login/TOTP, User Management & Forensic Audit'
       };
       expect(created.temp_password.length).toBeGreaterThanOrEqual(10);
 
-      for (const { email, username, optionalFields } of [
-        { email: 'tanpa.profil@sekolah.sch.id', username: 'tanpa.profil', optionalFields: {} },
+      for (const { username, optionalFields } of [
+        { username: 'tanpa.profil', optionalFields: {} },
         {
-          email: 'profil.kosong@sekolah.sch.id',
           username: 'profil.kosong',
           optionalFields: { display_name: '  ' },
         },
@@ -122,12 +120,12 @@ describe('Superadmin via ENV, Auth Login/TOTP, User Management & Forensic Audit'
         const response = await app.request('/api/app/pengguna', {
           method: 'POST',
           headers: { Cookie: cookie, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, username, roles: ['staff'], ...optionalFields }),
+          body: JSON.stringify({ username, roles: ['staff'], ...optionalFields }),
         });
         expect(response.status).toBe(201);
         const account = await response.json();
         expect(account.user.username).toBe(username);
-        expect(account.user.display_name).toBe(email.split('@')[0]);
+        expect(account.user.display_name).toBe(username);
 
         const login = await app.request('/api/app/auth/login', {
           method: 'POST',

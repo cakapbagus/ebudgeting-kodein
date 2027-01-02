@@ -64,12 +64,7 @@ const changePasswordSchema = z.object({
 });
 
 const createUserSchema = z.object({
-  email: z.string().email(),
-  username: z
-    .string()
-    .trim()
-    .pipe(z.union([z.literal(''), z.string().min(3).max(40)]))
-    .optional(),
+  username: z.string().trim().min(3).max(40),
   display_name: z.string().trim().max(100).optional(),
   roles: z.array(z.enum(ROLES)).min(1),
 });
@@ -78,20 +73,6 @@ const updateUserSchema = z.object({
   status: z.enum(['active', 'inactive']).optional(),
   roles: z.array(z.enum(ROLES)).min(1).optional(),
   display_name: z.string().trim().min(1).max(100).optional(),
-});
-
-const createInviteSchema = z.object({
-  email: z.string().email(),
-  roles: z.array(z.enum(ROLES)).min(1),
-  expires_at: z.string().datetime(),
-});
-
-const redeemInviteSchema = googleTokensSchema.partial().extend({
-  token: z.string().min(1),
-  email: z.string().email(),
-  username: z.string().min(3).max(40),
-  display_name: z.string().min(1).max(100),
-  via_google: z.boolean().default(false),
 });
 
 const createDelegationSchema = z.object({
@@ -110,76 +91,6 @@ export function createAccessRoutes(
   failureLimiter = new FailureRateLimiter(),
 ) {
   const router = new Hono<AppEnv>();
-
-  router.post('/undangan/terima', async (c) => {
-    const reqId = c.res.headers.get('X-Request-Id') ?? '';
-    const ip = extractClientIp(c.req.raw.headers);
-
-    const rl = failureLimiter.check(ip);
-    if (!rl.allowed) {
-      c.header('Retry-After', String(rl.retryAfterSec ?? 60));
-      return c.json(
-        {
-          code: 'RATE_LIMITED',
-          message: 'Terlalu banyak percobaan gagal. Silakan tunggu beberapa saat.',
-          request_id: reqId,
-        },
-        429,
-      );
-    }
-
-    const rawBody: unknown = await c.req.json().catch(() => null);
-    if (hasTriggeredHoneypot(rawBody)) {
-      failureLimiter.recordFailure(ip);
-      return c.json(
-        { code: 'BOT_DETECTED', message: 'Permintaan tidak valid.', request_id: reqId },
-        422,
-      );
-    }
-
-    const parsed = redeemInviteSchema.safeParse(rawBody);
-    if (!parsed.success) {
-      failureLimiter.recordFailure(ip);
-      return c.json(
-        { code: 'VALIDATION_ERROR', message: 'Data undangan tidak valid.', request_id: reqId },
-        422,
-      );
-    }
-    let googleSubject: string | undefined;
-    if (parsed.data.via_google) {
-      const tokens = googleTokensSchema.safeParse(parsed.data);
-      if (!tokens.success) {
-        failureLimiter.recordFailure(ip);
-        return c.json({ code: 'INVALID_CREDENTIAL', message: 'Token Google SSO tidak lengkap.', request_id: reqId }, 401);
-      }
-      const identity = await verifyGoogleIdentity(tokens.data);
-      if ('error' in identity) {
-        failureLimiter.recordFailure(ip);
-        return c.json({ code: 'GOOGLE_VERIFICATION_FAILED', message: identity.error, request_id: reqId }, identity.status);
-      }
-      if (identity.email !== parsed.data.email.toLowerCase()) {
-        failureLimiter.recordFailure(ip);
-        return c.json({ code: 'GOOGLE_LINK_DENIED', message: 'Email Google harus sama dengan email undangan.', request_id: reqId }, 403);
-      }
-      if (await store.googleIdentityOwner(identity)) {
-        return c.json({ code: 'GOOGLE_LINK_DENIED', message: 'Akun Google ini sudah tertaut.', request_id: reqId }, 409);
-      }
-      googleSubject = identity.subject;
-    }
-    const result = store.redeemInvitation({
-      rawToken: parsed.data.token,
-      email: parsed.data.email,
-      username: parsed.data.username,
-      displayName: parsed.data.display_name,
-      googleSubject,
-    });
-    if ('error' in result) {
-      failureLimiter.recordFailure(ip);
-      return c.json({ code: 'INVALID_INVITATION', message: result.error, request_id: reqId }, 409);
-    }
-    failureLimiter.recordSuccess(ip);
-    return c.json({ profile: result.profile, session_token: result.sessionToken }, 201);
-  });
 
   // --- Auth publik (Login / Logout / Session status) ---
   router.post('/auth/login', async (c) => {
@@ -499,7 +410,6 @@ export function createAccessRoutes(
     const actor = c.get('actor');
     return c.json({
       id: actor.user.id,
-      email: actor.user.email,
       username: actor.user.username ?? null,
       display_name: actor.user.displayName,
       active_role: actor.activeRole,
@@ -542,7 +452,7 @@ export function createAccessRoutes(
     actor.user.discordVerifiedAt = new Date().toISOString();
     store.forensicAudit.append({
       actorId: actor.user.id,
-      actorUsername: actor.user.username ?? actor.user.email,
+      actorUsername: actor.user.username ?? actor.user.displayName,
       actorRole: actor.activeRole,
       action: 'user.discord.link',
       targetId: actor.user.id,
@@ -558,7 +468,7 @@ export function createAccessRoutes(
     actor.user.discordVerifiedAt = undefined;
     store.forensicAudit.append({
       actorId: actor.user.id,
-      actorUsername: actor.user.username ?? actor.user.email,
+      actorUsername: actor.user.username ?? actor.user.displayName,
       actorRole: actor.activeRole,
       action: 'user.discord.unlink',
       targetId: actor.user.id,
@@ -660,42 +570,6 @@ export function createAccessRoutes(
     return c.json({ active_role: res.activeRole });
   });
 
-  router.post('/undangan', requirePermission(store, 'identity.manage'), async (c) => {
-    const parsed = createInviteSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) {
-      return c.json(
-        {
-          code: 'VALIDATION_ERROR',
-          message: 'Format undangan tidak valid.',
-          request_id: c.res.headers.get('X-Request-Id') ?? '',
-        },
-        422,
-      );
-    }
-    const roleCheck = validateRoleSelection(parsed.data.roles);
-    if (!roleCheck.ok) {
-      return c.json(
-        {
-          code: 'INVALID_ROLE_COMBINATION',
-          message: roleCheck.message,
-          request_id: c.res.headers.get('X-Request-Id') ?? '',
-        },
-        400,
-      );
-    }
-    const actor = c.get('actor');
-    const created = store.createInvitation({
-      email: parsed.data.email,
-      roles: parsed.data.roles,
-      issuedBy: actor.user.id,
-      expiresAt: parsed.data.expires_at,
-    });
-    return c.json(
-      { id: created.record.id, token: created.rawToken, expires_at: created.record.expiresAt },
-      201,
-    );
-  });
-
   router.get('/pengguna', requirePermission(store, 'identity.manage'), (c) => {
     return c.json({ items: store.listUsers() });
   });
@@ -720,7 +594,6 @@ export function createAccessRoutes(
     const created = store.createUser(
       actor,
       {
-        email: parsed.data.email,
         username: parsed.data.username,
         displayName: parsed.data.display_name,
         roles: parsed.data.roles,
@@ -960,7 +833,7 @@ export function createAccessRoutes(
       .map((u) => ({
         id: u.id,
         display_name: u.displayName,
-        email: u.email,
+        username: u.username ?? null,
         roles: u.roles,
       }));
     return c.json({ items, candidates });

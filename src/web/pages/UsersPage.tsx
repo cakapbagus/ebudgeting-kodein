@@ -10,7 +10,6 @@ import { ROLE_LABELS } from '../role-labels';
 
 interface ManagedUser {
   id: string;
-  email: string;
   username: string | null;
   display_name: string;
   status: 'active' | 'inactive' | 'pending' | 'rejected';
@@ -86,7 +85,6 @@ export function UsersPage() {
     copyMessage?: string;
   } | null>(null);
 
-  const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [selectedPrimaryRole, setSelectedPrimaryRole] = useState<PrimaryRoleCode>('staff');
@@ -134,7 +132,6 @@ export function UsersPage() {
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
       body: JSON.stringify({
-        email,
         username,
         display_name: displayName,
         roles,
@@ -146,10 +143,9 @@ export function UsersPage() {
       return;
     }
     setTempPasswordBanner({
-      label: `Password sementara untuk ${data.user.username ?? data.user.email} (wajib diganti saat login pertama):`,
+      label: `Password sementara untuk ${data.user.username ?? data.user.display_name} (wajib diganti saat login pertama):`,
       password: data.temp_password,
     });
-    setEmail('');
     setUsername('');
     setDisplayName('');
     setSelectedPrimaryRole('staff');
@@ -176,7 +172,7 @@ export function UsersPage() {
     const data = await res.json();
     if (res.ok) {
       setTempPasswordBanner({
-        label: `Password sementara baru untuk ${user.username ?? user.email} (${data.revoked_sessions} sesi dicabut):`,
+        label: `Password sementara baru untuk ${user.username ?? user.display_name} (${data.revoked_sessions} sesi dicabut):`,
         password: data.temp_password,
       });
       await loadUsers();
@@ -290,7 +286,7 @@ export function UsersPage() {
                     )}
                   </div>
                   <div className="text-[#52656D]">
-                    {u.email} {u.username ? `· @${u.username}` : '· (tanpa username)'}
+                    {u.username ? `@${u.username}` : 'Belum atur username'}
                   </div>
                 </div>
                 <form className="w-full space-y-2" onSubmit={(e) => submitRoles(e, u, true)}>
@@ -351,19 +347,12 @@ export function UsersPage() {
         className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-3"
       >
         <h2 className="text-sm font-semibold text-[#172D36]">Tambah Pengguna Baru</h2>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <input
-            type="email"
-            required
-            placeholder="Email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm"
-          />
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <input
             type="text"
-            aria-label="Username (opsional)"
-            placeholder="Username (opsional)"
+            required
+            aria-label="Username"
+            placeholder="Username"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             className="rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm"
@@ -448,7 +437,7 @@ export function UsersPage() {
                   <td className="px-4 py-3">
                     <div className="font-medium text-[#172D36]">{u.display_name}</div>
                     <div className="text-xs text-[#52656D]">
-                      {u.username ? `${u.username} · ${u.email}` : u.email}
+                      {u.username ? `@${u.username}` : 'Google SSO'}
                     </div>
                   </td>
                   <td className="px-4 py-3">

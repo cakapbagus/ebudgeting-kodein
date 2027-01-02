@@ -53,14 +53,12 @@ describe('Layer Security: Honeypot & Progressive Rate Limiting', () => {
     };
 
     // 1. Honeypot terisi -> 422 BOT_DETECTED (dihitung gagal ke-1)
-    const botRes = await app.request('/api/app/undangan/terima', {
+    const botRes = await app.request('/api/app/auth/login', {
       method: 'POST',
       headers: ipHeaders,
       body: JSON.stringify({
-        token: 'inv-x',
-        email: 'bot@example.com',
         username: 'botuser',
-        display_name: 'Bot',
+        password: 'wrong-password',
         website: 'http://spam.test',
       }),
     });
@@ -68,28 +66,24 @@ describe('Layer Security: Honeypot & Progressive Rate Limiting', () => {
 
     // 2. Tambah 4 kegagalan lagi (total 5 gagal) -> memicu pause 1 menit
     for (let i = 0; i < 4; i++) {
-      const failRes = await app.request('/api/app/undangan/terima', {
+      const failRes = await app.request('/api/app/auth/login', {
         method: 'POST',
         headers: ipHeaders,
         body: JSON.stringify({
-          token: 'inv-salah',
-          email: 'user@sekolah.sch.id',
           username: 'user1',
-          display_name: 'User',
+          password: 'wrong-password',
         }),
       });
-      expect(failRes.status).toBe(409);
+      expect(failRes.status).toBe(401);
     }
 
     // 3. Percobaan ke-6 langsung ditolak 429 dengan Retry-After
-    const pausedRes = await app.request('/api/app/undangan/terima', {
+    const pausedRes = await app.request('/api/app/auth/login', {
       method: 'POST',
       headers: ipHeaders,
       body: JSON.stringify({
-        token: 'inv-salah',
-        email: 'user@sekolah.sch.id',
         username: 'user1',
-        display_name: 'User',
+        password: 'wrong-password',
       }),
     });
     expect(pausedRes.status).toBe(429);

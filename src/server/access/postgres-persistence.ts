@@ -142,7 +142,6 @@ export class PostgresAccessPersistence {
       const userRolesList = rolesByUser.get(p.id) ?? ['staff'];
       store.users.set(p.id, {
         id: p.id,
-        email: p.email ?? `${p.username ?? p.id}@local`,
         username: p.username ?? undefined,
         displayName: p.displayName,
         status: p.status as UserProfile['status'],
@@ -209,12 +208,12 @@ export class PostgresAccessPersistence {
     store.forensicAudit.hydrate(entries);
   }
 
-  async readGoogleLink(key: { email: string } | { subject: string }) {
+  async readGoogleLink(key: { id: string } | { subject: string }) {
     await this.flush();
     const [profile] = await this.db
       .select({ id: profiles.id, linked: profiles.googleLinked, status: profiles.status, subject: profiles.googleSubject })
       .from(profiles)
-      .where('subject' in key ? eq(profiles.googleSubject, key.subject) : eq(profiles.email, key.email));
+      .where('subject' in key ? eq(profiles.googleSubject, key.subject) : eq(profiles.id, key.id));
     return profile;
   }
 
@@ -259,7 +258,6 @@ export class PostgresAccessPersistence {
         .values({
           id: snapshot.id,
           authId: snapshot.id,
-          email: snapshot.email.toLowerCase(),
           username: snapshot.username ?? null,
           displayName: snapshot.displayName,
           status: snapshot.status,
@@ -280,7 +278,6 @@ export class PostgresAccessPersistence {
         .onConflictDoUpdate({
           target: profiles.id,
           set: {
-            email: snapshot.email.toLowerCase(),
             username: snapshot.username ?? null,
             displayName: snapshot.displayName,
             status: snapshot.status,
