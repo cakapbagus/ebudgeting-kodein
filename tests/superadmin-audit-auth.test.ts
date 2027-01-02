@@ -21,9 +21,11 @@ describe('Superadmin via ENV, Auth Login/TOTP, User Management & Forensic Audit'
   });
 
   it('alur lengkap: login superadmin -> wajib setup TOTP -> buat user -> forensik audit & hash chain', async () => {
+    const prevUsername = process.env.SUPERADMIN_USERNAME;
     const prevEmail = process.env.SUPERADMIN_EMAIL;
     const prevHash = process.env.SUPERADMIN_PASSWORD_HASH;
-    process.env.SUPERADMIN_EMAIL = 'superadmin@sekolah.sch.id';
+    process.env.SUPERADMIN_USERNAME = 'superadmin';
+    delete process.env.SUPERADMIN_EMAIL;
     process.env.SUPERADMIN_PASSWORD_HASH = hashPassword('SuperSecret2027!');
 
     try {
@@ -220,8 +222,12 @@ describe('Superadmin via ENV, Auth Login/TOTP, User Management & Forensic Audit'
       expect(csvText).toContain('entry_hash');
       expect(csvText).toContain('auth.login');
     } finally {
-      process.env.SUPERADMIN_EMAIL = prevEmail;
-      process.env.SUPERADMIN_PASSWORD_HASH = prevHash;
+      if (prevUsername === undefined) delete process.env.SUPERADMIN_USERNAME;
+      else process.env.SUPERADMIN_USERNAME = prevUsername;
+      if (prevEmail === undefined) delete process.env.SUPERADMIN_EMAIL;
+      else process.env.SUPERADMIN_EMAIL = prevEmail;
+      if (prevHash === undefined) delete process.env.SUPERADMIN_PASSWORD_HASH;
+      else process.env.SUPERADMIN_PASSWORD_HASH = prevHash;
     }
   });
 });

@@ -171,20 +171,25 @@ export class AccessStore {
     return undefined;
   }
 
-  getSuperadminConfig(): { email: string; passwordHash: string } | null {
+  getSuperadminConfig(): { username: string; email: string; passwordHash: string } | null {
+    const rawUsername = process.env.SUPERADMIN_USERNAME?.trim().toLowerCase();
     const email = process.env.SUPERADMIN_EMAIL?.trim().toLowerCase();
     const passwordHash = process.env.SUPERADMIN_PASSWORD_HASH?.trim();
-    if (!email || !passwordHash) {
+    if (!passwordHash || (!rawUsername && !email)) {
       return null;
     }
-    return { email, passwordHash };
+    const username = rawUsername || 'superadmin';
+    if (username.includes('@')) {
+      return null;
+    }
+    return { username, email: email || `${username}@system.local`, passwordHash };
   }
 
-  private buildSuperadminProfile(email: string): UserProfile {
+  private buildSuperadminProfile(cfg: { username: string; email: string }): UserProfile {
     return {
       id: SUPERADMIN_USER_ID,
-      email,
-      username: 'superadmin',
+      email: cfg.email,
+      username: cfg.username,
       displayName: 'Superadmin Sistem',
       status: 'active',
       roles: [SUPERADMIN_ROLE],
@@ -416,7 +421,7 @@ export class AccessStore {
           error: { status: 401, code: 'INVALID_CREDENTIAL', message: 'Superadmin tidak aktif.' },
         };
       }
-      user = this.buildSuperadminProfile(cfg.email);
+      user = this.buildSuperadminProfile(cfg);
     } else {
       user = this.users.get(session.userId);
     }
@@ -625,11 +630,11 @@ export class AccessStore {
     }
     const superCfg = this.getSuperadminConfig();
 
-    if (superCfg && normalized === 'superadmin') {
+    if (superCfg && normalized === superCfg.username) {
       if (!verifyPassword(password, superCfg.passwordHash)) {
         this.forensicAudit.append({
           actorId: SUPERADMIN_USER_ID,
-          actorUsername: 'superadmin',
+          actorUsername: superCfg.username,
           actorRole: SUPERADMIN_ROLE,
           action: 'auth.login',
           targetId: SUPERADMIN_USER_ID,
@@ -641,11 +646,11 @@ export class AccessStore {
         return { error: 'Username atau password salah.', code: 'INVALID_CREDENTIAL' };
       }
 
-      const profile = this.buildSuperadminProfile(superCfg.email);
+      const profile = this.buildSuperadminProfile(superCfg);
       const session = this.createSessionRecord(SUPERADMIN_USER_ID, SUPERADMIN_ROLE, false);
       this.forensicAudit.append({
         actorId: SUPERADMIN_USER_ID,
-        actorUsername: 'superadmin',
+        actorUsername: superCfg.username,
         actorRole: SUPERADMIN_ROLE,
         action: 'auth.login',
         targetId: SUPERADMIN_USER_ID,
@@ -680,7 +685,7 @@ export class AccessStore {
         userAgent: meta?.userAgent,
         afterSummary: { reason: 'invalid_credential' },
       });
-      return { error: 'Email/username atau password salah.', code: 'INVALID_CREDENTIAL' };
+      return { error: 'Username atau password salah.', code: 'INVALID_CREDENTIAL' };
     }
 
     if (user.status === 'pending') {
@@ -1155,8 +1160,15 @@ export class AccessStore {
       return { error: 'Username superadmin tidak dapat diubah.' };
     }
     const username = rawUsername.trim().toLowerCase();
-    if (username.length < 3 || username.length > 40 || username.includes('@') || username === 'superadmin') {
-      return { error: 'Username harus 3–40 karakter, tanpa @, dan tidak boleh superadmin.', validation: true };
+    const superUsername = this.getSuperadminConfig()?.username;
+    if (
+      username.length < 3 ||
+      username.length > 40 ||
+      username.includes('@') ||
+      username === 'superadmin' ||
+      (superUsername && username === superUsername)
+    ) {
+      return { error: 'Username harus 3–40 karakter, tanpa @, dan tidak boleh dicadangkan.', validation: true };
     }
     if (!actor.user.passwordHash) {
       if (!newPassword || newPassword.length < MIN_PASSWORD_LENGTH) {
@@ -1223,7 +1235,7 @@ export class AccessStore {
 
     return {
       secret,
-      otpauthUri: buildTotpUri(secret, actor.user.email),
+      otpauthUri: buildTotpUri(secret, actor.user.id === SUPERADMIN_USER_ID ? (actor.user.username ?? 'superadmin') : actor.user.email),
       recoveryCodes: recovery.plain,
     };
   }
@@ -1435,7 +1447,9 @@ export class AccessStore {
     const { key: sessionKey, session } = found;
     const user =
       session.userId === SUPERADMIN_USER_ID
-        ? this.buildSuperadminProfile(this.getSuperadminConfig()?.email ?? 'superadmin')
+        ? this.buildSuperadminProfile(
+            this.getSuperadminConfig() ?? { username: 'superadmin', email: 'superadmin@system.local' },
+          )
         : this.users.get(session.userId);
     this.sessions.delete(sessionKey);
     this.persistence?.revokeSession(sessionKey);
@@ -1482,7 +1496,8 @@ export class AccessStore {
   ): { user: ReturnType<AccessStore['toSafeUser']>; tempPassword: string } | { error: string } {
     const email = input.email.trim().toLowerCase();
     const username = input.username?.trim().toLowerCase() || undefined;
-    if (username?.includes('@') || username === 'superadmin') {
+    const superUsername = this.getSuperadminConfig()?.username;
+    if (username?.includes('@') || username === 'superadmin' || (superUsername && username === superUsername)) {
       return { error: 'Username tidak valid atau dicadangkan.' };
     }
     const dup = [...this.users.values()].find(
