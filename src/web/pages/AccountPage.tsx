@@ -336,6 +336,7 @@ export function AccountPage() {
         {googleMessage && <p role="status" className="text-xs text-emerald-800">{googleMessage}</p>}
       </div>
 
+      {profile.id !== 'env-superadmin' && (
       <form
         onSubmit={handleSaveUsername}
         className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-3"
@@ -414,8 +415,9 @@ export function AccountPage() {
           </button>
         </div>
       </form>
+      )}
 
-      {profile.has_password && profile.id !== 'superadmin' && (
+      {profile.has_password && profile.id !== 'env-superadmin' && (
         <form
           onSubmit={handleChangePassword}
           className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-3"
