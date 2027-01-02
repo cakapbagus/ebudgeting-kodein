@@ -59,10 +59,10 @@
       "breakpoints": true
     },
     {
-      "idx": 6,
+      "idx": 8,
       "version": "7",
-      "when": 1798802487173,
-      "tag": "0006_business_modules",
+      "when": 1798802487175,
+      "tag": "0008_drop_profiles_email",
       "breakpoints": true
     }
   ]
