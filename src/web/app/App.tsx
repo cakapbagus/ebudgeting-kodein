@@ -551,7 +551,7 @@ function SuperadminShell({
             </nav>
           </div>
           <div className="flex items-center gap-3 text-xs">
-            <span className="hidden sm:inline text-[#52656D]">{session.profile?.email}</span>
+            <span className="hidden sm:inline text-[#52656D]">superadmin</span>
             <button
               type="button"
               onClick={() => void onLogout()}
