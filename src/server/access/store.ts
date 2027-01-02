@@ -662,8 +662,7 @@ export class AccessStore {
 
     const activeRole = user.roles[0] ?? 'staff';
     const mfaEnrolled = this.hasAnyMfaEnrolled(user.id);
-    const mfaRequired = MFA_REQUIRED_ROLES.has(activeRole);
-    const requiresTotpSetup = mfaRequired && !mfaEnrolled;
+    const requiresTotpSetup = this.requiresMfaForAccount(user) && !mfaEnrolled;
     const requiresTotpVerify = mfaEnrolled;
     const session = this.createSessionRecord(
       user.id,
@@ -799,8 +798,7 @@ export class AccessStore {
 
     const activeRole = existing.roles[0] ?? 'staff';
     const mfaEnrolled = this.hasAnyMfaEnrolled(existing.id);
-    const mfaRequired = MFA_REQUIRED_ROLES.has(activeRole);
-    const requiresTotpSetup = mfaRequired && !mfaEnrolled;
+    const requiresTotpSetup = this.requiresMfaForAccount(existing) && !mfaEnrolled;
     const requiresTotpVerify = mfaEnrolled;
     const session = this.createSessionRecord(
       existing.id,

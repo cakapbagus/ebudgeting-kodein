@@ -217,10 +217,13 @@ describe('MFA Redesign: Passkeys, TOTP, Recovery Codes, Fresh Verification & Sup
       body: JSON.stringify({ username: 'staf1', password: 'KodeinDev2027!' }),
     });
     const cookie = cookieHeader(loginRes);
-
-    // Force session mfaVerified=false to simulate unverified MFA before switching to admin
-    const token = cookie.replace('kodein_session=', '');
-    accessStore.sessions.get(token)!.mfaVerified = false;
+    const loginBody = await loginRes.json();
+    const staffSetup = await app.request('/api/app/auth/totp/setup', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+    });
+    expect(staffSetup.status).toBe(200);
+    expect(loginBody.requires_mfa_setup).toBe(true);
 
     const switchRes = await app.request('/api/app/akun/peran-aktif', {
       method: 'PATCH',
