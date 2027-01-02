@@ -78,73 +78,194 @@ function deserializeBigInts<T>(value: unknown): T {
   return value as T;
 }
 
-export class PostgresBusinessPersistence {
-  private readonly db: ReturnType<typeof createDb>;
-  private readyPromise: Promise<void> | null = null;
-  private writeQueue: Promise<void> = Promise.resolve();
+export type BusinessDb = ReturnType<typeof createDb>;
 
-  constructor(databaseUrl: string) {
-    this.db = createDb(databaseUrl);
+export class PostgresBusinessPersistence {
+  private readonly db: BusinessDb;
+  private writeLock: Promise<void> = Promise.resolve();
+  private writePendingCount = 0;
+  private activeReads = 0;
+  private readDrainResolvers: Array<() => void> = [];
+  private inFlightReadHydrate: Promise<void> | null = null;
+
+  constructor(databaseUrlOrDb: string | BusinessDb) {
+    this.db = typeof databaseUrlOrDb === 'string' ? createDb(databaseUrlOrDb) : databaseUrlOrDb;
   }
 
-  ensureReady(bundle: BusinessServicesBundle): Promise<void> {
-    if (!this.readyPromise) {
-      this.readyPromise = this.hydrate(bundle).catch((err) => {
-        console.error('[ebudgeting-kodein] Gagal memuat modul bisnis dari PostgreSQL:', err);
-        this.readyPromise = null;
-      });
+  private decrementActiveReads() {
+    this.activeReads = Math.max(0, this.activeReads - 1);
+    if (this.activeReads === 0 && this.readDrainResolvers.length > 0) {
+      const resolvers = this.readDrainResolvers.splice(0, this.readDrainResolvers.length);
+      for (const resolve of resolvers) resolve();
     }
-    return this.readyPromise;
+  }
+
+  /**
+   * Sinkronisasi per-request untuk lingkungan Serverless multi-instance (Vercel):
+   * - Request baca (GET) menunggu write aktif selesai, berbagi 1 hydrate paralel dari PostgreSQL,
+   *   lalu membaca state terbaru.
+   * - Request tulis (POST/PATCH/PUT/DELETE) mengambil exclusive lock, hydrate state terbaru dari
+   *   PostgreSQL sebelum mutasi, lalu persist ke PostgreSQL sebelum melepaskan lock.
+   */
+  async beginRequest(
+    bundle: BusinessServicesBundle,
+    isWrite: boolean,
+  ): Promise<(shouldPersist?: boolean) => Promise<void>> {
+    if (isWrite) {
+      this.writePendingCount += 1;
+      const prevLock = this.writeLock;
+      let releaseLock!: () => void;
+      this.writeLock = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+      const release = () => {
+        this.writePendingCount = Math.max(0, this.writePendingCount - 1);
+        releaseLock();
+      };
+
+      await prevLock;
+      if (this.activeReads > 0) {
+        await new Promise<void>((resolve) => {
+          this.readDrainResolvers.push(resolve);
+        });
+      }
+
+      try {
+        await this.hydrate(bundle);
+      } catch (err) {
+        console.error('[ebudgeting-kodein] Gagal memuat modul bisnis dari PostgreSQL:', err);
+        release();
+        throw err;
+      }
+
+      let finished = false;
+      return async (shouldPersist = true) => {
+        if (finished) return;
+        finished = true;
+        try {
+          if (shouldPersist) {
+            await this.persistAll(bundle);
+          }
+        } catch (err) {
+          console.error('[ebudgeting-kodein] Gagal menyimpan modul bisnis ke PostgreSQL:', err);
+          throw err;
+        } finally {
+          release();
+        }
+      };
+    }
+
+    while (this.writePendingCount > 0) {
+      await this.writeLock;
+    }
+    this.activeReads += 1;
+    try {
+      if (!this.inFlightReadHydrate) {
+        this.inFlightReadHydrate = this.hydrate(bundle).finally(() => {
+          this.inFlightReadHydrate = null;
+        });
+      }
+      await this.inFlightReadHydrate;
+    } catch (err) {
+      console.error('[ebudgeting-kodein] Gagal memuat modul bisnis dari PostgreSQL:', err);
+      this.decrementActiveReads();
+      throw err;
+    }
+
+    let finished = false;
+    return async () => {
+      if (finished) return;
+      finished = true;
+      this.decrementActiveReads();
+    };
+  }
+
+  async ensureReady(bundle: BusinessServicesBundle): Promise<void> {
+    await this.hydrate(bundle);
   }
 
   private async hydrate(bundle: BusinessServicesBundle) {
-    const delRows = await this.db.select().from(delegations);
-    if (delRows.length > 0) {
-      bundle.accessStore.delegations.clear();
-      for (const r of delRows) {
-        const rec: DelegationRecord = {
-          id: r.id,
-          grantorId: r.grantorId,
-          grantorRole: r.grantorRole as DelegationRecord['grantorRole'],
-          delegateId: r.granteeId,
-          permission: r.permissionCode as DelegationRecord['permission'],
-          limitRp: r.limitRp ? BigInt(r.limitRp) : undefined,
-          startsAt: r.startsAt.toISOString(),
-          endsAt: r.endsAt.toISOString(),
-          revokedAt: r.revokedAt?.toISOString(),
-          reason: r.reason,
-        };
-        bundle.accessStore.delegations.set(rec.id, rec);
-      }
+    const [
+      delRows,
+      reqRows,
+      taskRows,
+      accRows,
+      periodRows,
+      payRows,
+      balRows,
+      moveRows,
+      refRows,
+      refRecRows,
+      jRows,
+      cRows,
+      attRows,
+      notifRows,
+      tplRows,
+      autoRows,
+      mutRows,
+      itemRows,
+      locRows,
+      pushRows,
+    ] = await Promise.all([
+      this.db.select().from(delegations),
+      this.db.select().from(requests),
+      this.db.select().from(tasks),
+      this.db.select().from(cashAccounts),
+      this.db.select().from(budgetPeriods),
+      this.db.select().from(payments),
+      this.db.select().from(stockBalances),
+      this.db.select().from(stockMoves),
+      this.db.select().from(refunds),
+      this.db.select().from(refundReceipts),
+      this.db.select().from(journals),
+      this.db.select().from(periodClosures),
+      this.db.select().from(attachments),
+      this.db.select().from(notifications),
+      this.db.select().from(requestTemplates),
+      this.db.select().from(autoApproveSettings),
+      this.db.select().from(bankMutations),
+      this.db.select().from(inventoryItems),
+      this.db.select().from(inventoryLocations),
+      this.db.select().from(webPushSubscriptions),
+    ]);
+
+    bundle.accessStore.delegations.clear();
+    for (const r of delRows) {
+      const rec: DelegationRecord = {
+        id: r.id,
+        grantorId: r.grantorId,
+        grantorRole: r.grantorRole as DelegationRecord['grantorRole'],
+        delegateId: r.granteeId,
+        permission: r.permissionCode as DelegationRecord['permission'],
+        limitRp: r.limitRp ? BigInt(r.limitRp) : undefined,
+        startsAt: r.startsAt.toISOString(),
+        endsAt: r.endsAt.toISOString(),
+        revokedAt: r.revokedAt?.toISOString(),
+        reason: r.reason,
+      };
+      bundle.accessStore.delegations.set(rec.id, rec);
     }
 
-    const reqRows = await this.db.select().from(requests);
-    if (reqRows.length > 0) {
-      bundle.requests.requests.clear();
-      for (const r of reqRows) {
-        const rec = deserializeBigInts<RequestRecord>(r.payload);
-        bundle.requests.requests.set(rec.id, rec);
-      }
+    bundle.requests.requests.clear();
+    for (const r of reqRows) {
+      const rec = deserializeBigInts<RequestRecord>(r.payload);
+      bundle.requests.requests.set(rec.id, rec);
     }
 
-    const taskRows = await this.db.select().from(tasks);
-    if (taskRows.length > 0) {
-      bundle.requests.tasks.clear();
-      for (const r of taskRows) {
-        const rec: TaskItem = {
-          id: r.id,
-          requestId: r.requestId,
-          revision: r.revision,
-          stage: r.stage as TaskItem['stage'],
-          assigneeRole: r.assigneeRole as TaskItem['assigneeRole'],
-          state: r.state as TaskItem['state'],
-          assignedAt: r.assignedAt.toISOString(),
-        };
-        bundle.requests.tasks.set(rec.id, rec);
-      }
+    bundle.requests.tasks.clear();
+    for (const r of taskRows) {
+      const rec: TaskItem = {
+        id: r.id,
+        requestId: r.requestId,
+        revision: r.revision,
+        stage: r.stage as TaskItem['stage'],
+        assigneeRole: r.assigneeRole as TaskItem['assigneeRole'],
+        state: r.state as TaskItem['state'],
+        assignedAt: r.assignedAt.toISOString(),
+      };
+      bundle.requests.tasks.set(rec.id, rec);
     }
 
-    const accRows = await this.db.select().from(cashAccounts);
     if (accRows.length > 0) {
       bundle.finance.accounts.clear();
       for (const r of accRows) {
@@ -160,7 +281,6 @@ export class PostgresBusinessPersistence {
       }
     }
 
-    const periodRows = await this.db.select().from(budgetPeriods);
     if (periodRows.length > 0) {
       bundle.finance.periods.clear();
       for (const r of periodRows) {
@@ -177,244 +297,199 @@ export class PostgresBusinessPersistence {
       }
     }
 
-    const payRows = await this.db.select().from(payments);
-    if (payRows.length > 0) {
-      bundle.finance.payments.clear();
-      for (const r of payRows) {
-        const pay = deserializeBigInts<PaymentRecord>(r.payload);
-        bundle.finance.payments.set(pay.id, pay);
-      }
+    bundle.finance.payments.clear();
+    for (const r of payRows) {
+      const pay = deserializeBigInts<PaymentRecord>(r.payload);
+      bundle.finance.payments.set(pay.id, pay);
     }
 
-    const balRows = await this.db.select().from(stockBalances);
-    if (balRows.length > 0) {
-      bundle.inventory.balances.clear();
-      for (const r of balRows) {
-        const b: StockBalance = {
-          key: r.key,
-          itemId: r.itemId,
-          locationId: r.locationId,
-          onHand: r.onHand,
-          reserved: r.reserved,
-        };
-        bundle.inventory.balances.set(b.key, b);
-      }
+    bundle.inventory.balances.clear();
+    for (const r of balRows) {
+      const b: StockBalance = {
+        key: r.key,
+        itemId: r.itemId,
+        locationId: r.locationId,
+        onHand: r.onHand,
+        reserved: r.reserved,
+      };
+      bundle.inventory.balances.set(b.key, b);
     }
 
-    const moveRows = await this.db.select().from(stockMoves);
-    if (moveRows.length > 0) {
-      bundle.inventory.moves.length = 0;
-      for (const r of moveRows) {
-        const m: StockMove = {
-          id: r.id,
-          eventKey: r.eventKey,
-          itemId: r.itemId,
-          locationId: r.locationId,
-          kind: r.kind as StockMove['kind'],
-          deltaQty: r.deltaQty,
-        };
-        bundle.inventory.moves.push(m);
-      }
+    bundle.inventory.moves.length = 0;
+    for (const r of moveRows) {
+      const m: StockMove = {
+        id: r.id,
+        eventKey: r.eventKey,
+        itemId: r.itemId,
+        locationId: r.locationId,
+        kind: r.kind as StockMove['kind'],
+        deltaQty: r.deltaQty,
+      };
+      bundle.inventory.moves.push(m);
     }
 
-    const refRows = await this.db.select().from(refunds);
-    if (refRows.length > 0) {
-      bundle.inventory.refunds.clear();
-      for (const r of refRows) {
-        const extra = deserializeBigInts<Partial<RefundRecord>>(r.payload);
-        const rec: RefundRecord = {
-          ...extra,
-          id: r.id,
-          originPaymentId: r.originPaymentId,
-          isBudgetEligible: r.isBudgetEligible,
-          expectedRp: BigInt(r.expectedRp),
-          verifiedRp: BigInt(r.verifiedRp),
-          state: r.state as RefundRecord['state'],
-        };
-        bundle.inventory.refunds.set(rec.id, rec);
-      }
+    bundle.inventory.refunds.clear();
+    for (const r of refRows) {
+      const extra = deserializeBigInts<Partial<RefundRecord>>(r.payload);
+      const rec: RefundRecord = {
+        ...extra,
+        id: r.id,
+        originPaymentId: r.originPaymentId,
+        isBudgetEligible: r.isBudgetEligible,
+        expectedRp: BigInt(r.expectedRp),
+        verifiedRp: BigInt(r.verifiedRp),
+        state: r.state as RefundRecord['state'],
+      };
+      bundle.inventory.refunds.set(rec.id, rec);
     }
 
-    const refRecRows = await this.db.select().from(refundReceipts);
-    if (refRecRows.length > 0) {
-      bundle.inventory.refundReceipts.clear();
-      for (const r of refRecRows) {
-        const rec: RefundReceiptRecord = {
-          id: r.id,
-          refundId: r.refundId,
-          method: r.method as RefundReceiptRecord['method'],
-          amountRp: BigInt(r.amountRp),
-          returnedOn: r.returnedOn,
-          reference: r.reference,
-          submittedBy: r.submittedBy,
-          verifiedBy: r.verifiedBy ?? undefined,
-          verifiedOn: r.verifiedOn ?? undefined,
-        };
-        bundle.inventory.refundReceipts.set(rec.id, rec);
-      }
+    bundle.inventory.refundReceipts.clear();
+    for (const r of refRecRows) {
+      const rec: RefundReceiptRecord = {
+        id: r.id,
+        refundId: r.refundId,
+        method: r.method as RefundReceiptRecord['method'],
+        amountRp: BigInt(r.amountRp),
+        returnedOn: r.returnedOn,
+        reference: r.reference,
+        submittedBy: r.submittedBy,
+        verifiedBy: r.verifiedBy ?? undefined,
+        verifiedOn: r.verifiedOn ?? undefined,
+      };
+      bundle.inventory.refundReceipts.set(rec.id, rec);
     }
 
-    const jRows = await this.db.select().from(journals);
-    if (jRows.length > 0) {
-      bundle.reconciliation.journals.clear();
-      for (const r of jRows) {
-        const j: JournalRecord = {
-          id: r.id,
-          periodMonthStart: r.periodMonthStart,
-          postedOn: r.postedOn,
-          kind: r.kind as JournalRecord['kind'],
-          correctsId: r.correctsId ?? undefined,
-          reason: r.reason ?? undefined,
-          postedBy: r.postedBy,
-          lines: deserializeBigInts<JournalRecord['lines']>(r.lines),
-        };
-        bundle.reconciliation.journals.set(j.id, j);
-      }
+    bundle.reconciliation.journals.clear();
+    for (const r of jRows) {
+      const j: JournalRecord = {
+        id: r.id,
+        periodMonthStart: r.periodMonthStart,
+        postedOn: r.postedOn,
+        kind: r.kind as JournalRecord['kind'],
+        correctsId: r.correctsId ?? undefined,
+        reason: r.reason ?? undefined,
+        postedBy: r.postedBy,
+        lines: deserializeBigInts<JournalRecord['lines']>(r.lines),
+      };
+      bundle.reconciliation.journals.set(j.id, j);
     }
 
-    const cRows = await this.db.select().from(periodClosures);
-    if (cRows.length > 0) {
-      bundle.reconciliation.closures.clear();
-      for (const r of cRows) {
-        const snap: PeriodClosureSnapshot = {
-          periodMonthStart: r.periodMonthStart,
-          closedBy: r.closedBy,
-          closedAt: r.closedAt.toISOString(),
-          bookBalanceRp: BigInt(r.bookBalanceRp),
-          heldRp: BigInt(r.heldRp),
-        };
-        bundle.reconciliation.closures.set(snap.periodMonthStart, snap);
-      }
+    bundle.reconciliation.closures.clear();
+    for (const r of cRows) {
+      const snap: PeriodClosureSnapshot = {
+        periodMonthStart: r.periodMonthStart,
+        closedBy: r.closedBy,
+        closedAt: r.closedAt.toISOString(),
+        bookBalanceRp: BigInt(r.bookBalanceRp),
+        heldRp: BigInt(r.heldRp),
+      };
+      bundle.reconciliation.closures.set(snap.periodMonthStart, snap);
     }
 
-    const attRows = await this.db.select().from(attachments);
-    if (attRows.length > 0) {
-      bundle.attachments.records.clear();
-      for (const r of attRows) {
-        const att: AttachmentRecord = {
-          id: r.id,
-          ownerId: r.ownerId,
-          requestId: r.requestId ?? undefined,
-          category: r.category as AttachmentRecord['category'],
-          fileName: r.fileName,
-          mime: r.mime,
-          sizeBytes: r.sizeBytes,
-          publicId: r.publicId,
-          url: r.url,
-          createdAt: r.createdAt.toISOString(),
-        };
-        bundle.attachments.records.set(att.id, att);
-      }
+    bundle.attachments.records.clear();
+    for (const r of attRows) {
+      const att: AttachmentRecord = {
+        id: r.id,
+        ownerId: r.ownerId,
+        requestId: r.requestId ?? undefined,
+        category: r.category as AttachmentRecord['category'],
+        fileName: r.fileName,
+        mime: r.mime,
+        sizeBytes: r.sizeBytes,
+        publicId: r.publicId,
+        url: r.url,
+        createdAt: r.createdAt.toISOString(),
+      };
+      bundle.attachments.records.set(att.id, att);
     }
 
-    const notifRows = await this.db.select().from(notifications);
-    if (notifRows.length > 0) {
-      bundle.notifications.inbox.length = 0;
-      for (const r of notifRows) {
-        bundle.notifications.inbox.push({
-          userId: r.recipientId,
-          eventId: r.id,
-          requestId: r.requestId ?? undefined,
-          summary: r.summary,
-          read: Boolean(r.readAt),
-        });
-      }
+    bundle.notifications.inbox.length = 0;
+    for (const r of notifRows) {
+      bundle.notifications.inbox.push({
+        userId: r.recipientId,
+        eventId: r.id,
+        requestId: r.requestId ?? undefined,
+        summary: r.summary,
+        read: Boolean(r.readAt),
+      });
     }
 
-    const tplRows = await this.db.select().from(requestTemplates);
-    if (tplRows.length > 0) {
-      bundle.requests.templates.clear();
-      for (const r of tplRows) {
-        const tpl = deserializeBigInts<import('../modules/requests.js').RequestTemplate>(r.payload);
-        bundle.requests.templates.set(tpl.id, tpl);
-      }
+    bundle.requests.templates.clear();
+    for (const r of tplRows) {
+      const tpl = deserializeBigInts<import('../modules/requests.js').RequestTemplate>(r.payload);
+      bundle.requests.templates.set(tpl.id, tpl);
     }
 
-    const autoRows = await this.db.select().from(autoApproveSettings);
-    if (autoRows.length > 0) {
-      bundle.requests.autoApproveSettings.clear();
-      for (const r of autoRows) {
-        bundle.requests.autoApproveSettings.set(r.key, {
-          key: r.key,
-          userId: r.userId,
-          role: r.role as import('../../shared/permissions.js').RoleCode,
-          technicalEnabled: r.technicalEnabled,
-          approvalEnabled: r.approvalEnabled,
-          updatedAt: r.updatedAt.toISOString(),
-        });
-      }
+    bundle.requests.autoApproveSettings.clear();
+    for (const r of autoRows) {
+      bundle.requests.autoApproveSettings.set(r.key, {
+        key: r.key,
+        userId: r.userId,
+        role: r.role as import('../../shared/permissions.js').RoleCode,
+        technicalEnabled: r.technicalEnabled,
+        approvalEnabled: r.approvalEnabled,
+        updatedAt: r.updatedAt.toISOString(),
+      });
     }
 
-    const mutRows = await this.db.select().from(bankMutations);
-    if (mutRows.length > 0) {
-      bundle.reconciliation.bankMutations.clear();
-      for (const r of mutRows) {
-        bundle.reconciliation.bankMutations.set(r.id, {
-          id: r.id,
-          accountId: r.accountId,
-          txDate: r.txDate,
-          reference: r.reference,
-          description: r.description,
-          debitRp: BigInt(r.debitRp),
-          creditRp: BigInt(r.creditRp),
-          matchedPaymentId: r.matchedPaymentId ?? undefined,
-          status: r.status as 'matched' | 'unmatched',
-          importedAt: r.importedAt.toISOString(),
-        });
-      }
+    bundle.reconciliation.bankMutations.clear();
+    for (const r of mutRows) {
+      bundle.reconciliation.bankMutations.set(r.id, {
+        id: r.id,
+        accountId: r.accountId,
+        txDate: r.txDate,
+        reference: r.reference,
+        description: r.description,
+        debitRp: BigInt(r.debitRp),
+        creditRp: BigInt(r.creditRp),
+        matchedPaymentId: r.matchedPaymentId ?? undefined,
+        status: r.status as 'matched' | 'unmatched',
+        importedAt: r.importedAt.toISOString(),
+      });
     }
 
-    const itemRows = await this.db.select().from(inventoryItems);
-    if (itemRows.length > 0) {
-      bundle.inventory.items.clear();
-      for (const r of itemRows) {
-        bundle.inventory.items.set(r.id, {
-          id: r.id,
-          code: r.code,
-          name: r.name,
-          category: r.category,
-          unit: r.unit,
-          kind: r.kind as 'consumable' | 'asset',
-          minStock: r.minStock,
-          condition: r.condition ?? undefined,
-          pic: r.pic ?? undefined,
-          qrCode: r.qrCode,
-        });
-      }
+    bundle.inventory.items.clear();
+    for (const r of itemRows) {
+      bundle.inventory.items.set(r.id, {
+        id: r.id,
+        code: r.code,
+        name: r.name,
+        category: r.category,
+        unit: r.unit,
+        kind: r.kind as 'consumable' | 'asset',
+        minStock: r.minStock,
+        condition: r.condition ?? undefined,
+        pic: r.pic ?? undefined,
+        qrCode: r.qrCode,
+      });
     }
 
-    const locRows = await this.db.select().from(inventoryLocations);
-    if (locRows.length > 0) {
-      bundle.inventory.locations.clear();
-      for (const r of locRows) {
-        bundle.inventory.locations.set(r.id, {
-          id: r.id,
-          code: r.code,
-          name: r.name,
-          kind: r.kind as 'warehouse' | 'room',
-        });
-      }
+    bundle.inventory.locations.clear();
+    for (const r of locRows) {
+      bundle.inventory.locations.set(r.id, {
+        id: r.id,
+        code: r.code,
+        name: r.name,
+        kind: r.kind as 'warehouse' | 'room',
+      });
     }
 
-    const pushRows = await this.db.select().from(webPushSubscriptions);
-    if (pushRows.length > 0) {
-      bundle.notifications.pushSubscriptions.clear();
-      for (const r of pushRows) {
-        bundle.notifications.pushSubscriptions.set(r.id, {
-          id: r.id,
-          userId: r.userId,
-          endpoint: r.endpoint,
-          p256dh: r.p256dh,
-          auth: r.auth,
-          userAgent: r.userAgent ?? undefined,
-          createdAt: r.createdAt.toISOString(),
-        });
-      }
+    bundle.notifications.pushSubscriptions.clear();
+    for (const r of pushRows) {
+      bundle.notifications.pushSubscriptions.set(r.id, {
+        id: r.id,
+        userId: r.userId,
+        endpoint: r.endpoint,
+        p256dh: r.p256dh,
+        auth: r.auth,
+        userAgent: r.userAgent ?? undefined,
+        createdAt: r.createdAt.toISOString(),
+      });
     }
   }
 
   enqueueSync(bundle: BusinessServicesBundle) {
-    this.writeQueue = this.writeQueue
+    this.writeLock = this.writeLock
       .then(() => this.persistAll(bundle))
       .catch((err) => {
         console.error('[ebudgeting-kodein] Gagal menyimpan modul bisnis ke PostgreSQL:', err);
@@ -422,7 +497,7 @@ export class PostgresBusinessPersistence {
   }
 
   flush(): Promise<void> {
-    return this.writeQueue;
+    return this.writeLock;
   }
 
   private async persistAll(bundle: BusinessServicesBundle) {

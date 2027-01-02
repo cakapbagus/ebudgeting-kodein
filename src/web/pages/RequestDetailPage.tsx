@@ -87,7 +87,11 @@ export function RequestDetailPage() {
 
   const deleteMutation = useMutation({
     mutationFn: () => apiJson(`/api/app/pengajuan/${id}`, { method: 'DELETE' }),
-    onSuccess: () => navigate('/pengajuan'),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['requests'] });
+      void qc.invalidateQueries({ queryKey: ['dashboard'] });
+      navigate('/pengajuan');
+    },
     onError: (err) => setFeedback((err as Error).message),
   });
 

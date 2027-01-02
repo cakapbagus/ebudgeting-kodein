@@ -141,7 +141,7 @@ export function AttachmentUploader({
           />
         </label>
       </div>
-      <p className="text-[11px] text-slate-500">PDF/JPG/PNG/WebP, maks 10 MB (T9–T10).</p>
+      <p className="text-[11px] text-slate-500">PDF/JPG/PNG/WebP, maks 10 MB.</p>
       {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
       {uploaded.length > 0 && (
         <ul className="space-y-1 pt-1">

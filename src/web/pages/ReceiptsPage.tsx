@@ -191,7 +191,7 @@ export function ReceiptsPage() {
         </div>
         <AttachmentUploader
           category="goods_photo"
-          label="Nota pembelian & foto barang (wajib sebelum Sign-Off, F02)"
+          label="Nota pembelian & foto barang (wajib sebelum Sign-Off)"
           uploaded={proofFiles}
           onUploaded={(f) => setProofFiles((prev) => [...prev, f])}
         />
@@ -201,7 +201,7 @@ export function ReceiptsPage() {
             checked={handover}
             onChange={(e) => setHandover(e.target.checked)}
           />
-          Langsung serah terima ke pemohon (stok keluar otomatis D12)
+          Langsung serah terima ke pemohon (stok keluar otomatis)
         </label>
         <button
           type="button"
@@ -214,7 +214,7 @@ export function ReceiptsPage() {
       </section>
 
       <section className="rounded-xl border border-[#D9E2E5] bg-white p-4 sm:p-5 space-y-4">
-        <h2 className="text-base font-semibold text-[#172D36]">Daftar & Verifikasi Refund (F05/D11)</h2>
+        <h2 className="text-base font-semibold text-[#172D36]">Daftar & Verifikasi Refund</h2>
         {isLoading && <p className="text-sm text-[#475D68]">Memuat data...</p>}
         {error && <p className="text-sm text-[#96252A]">{(error as Error).message}</p>}
         {data && data.refunds.length === 0 && (

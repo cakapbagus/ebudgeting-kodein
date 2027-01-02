@@ -97,7 +97,7 @@ export function RequestsPage() {
 
   const canApproveTemplate = hasRolePermission(activeRole, 'approval.automation.configure');
 
-  const { data: tplData } = useQuery({
+  const { data: tplData, error: tplError } = useQuery({
     queryKey: ['templates'],
     queryFn: () => apiJson<{ items: TemplateItem[] }>('/api/app/templat'),
   });
@@ -523,7 +523,7 @@ export function RequestsPage() {
               checked={urgent}
               onChange={(e) => setUrgent(e.target.checked)}
             />
-            Tandai sebagai mendesak (wajib alasan, D15)
+            Tandai sebagai mendesak
           </label>
           {urgent && (
             <input
@@ -581,14 +581,18 @@ export function RequestsPage() {
             onClick={() => saveTplMutation.mutate()}
             className="min-h-11 rounded-lg border border-[#00645C] px-4 text-sm font-medium text-[#00645C] hover:bg-[#DCF5F0] disabled:opacity-50"
           >
-            Simpan sebagai Templat (F07)
+            Simpan sebagai Templat
           </button>
         </div>
       </section>
 
-      {tplData && tplData.items.length > 0 && (
+      {(tplError || (tplData && tplData.items.length > 0)) && (
         <section className="rounded-xl border border-[#D9E2E5] bg-white p-4 sm:p-5 space-y-3">
-          <h2 className="text-base font-semibold text-[#172D36]">Templat Berulang & Favorit (F07/F17)</h2>
+          <h2 className="text-base font-semibold text-[#172D36]">Templat Berulang & Favorit</h2>
+          {tplError && (
+            <p className="text-sm text-[#96252A]">{(tplError as Error).message}</p>
+          )}
+          {tplData && tplData.items.length > 0 && (
           <ul className="divide-y divide-[#D9E2E5] text-sm">
             {tplData.items.map((tpl) => (
               <li key={tpl.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
@@ -630,6 +634,7 @@ export function RequestsPage() {
               </li>
             ))}
           </ul>
+          )}
         </section>
       )}
 

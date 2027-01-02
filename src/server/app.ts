@@ -35,6 +35,7 @@ export interface AppDependencies {
   inventory?: InventoryRefundService;
   reconciliation?: ReconciliationService;
   attachments?: AttachmentService;
+  businessPersistence?: PostgresBusinessPersistence | null;
 }
 
 export function createApp(deps?: AppDependencies) {
@@ -58,9 +59,11 @@ export function createApp(deps?: AppDependencies) {
   const attachments = deps?.attachments ?? new AttachmentService();
 
   const businessPersistence =
-    accessStore.storageMode === 'postgres' && process.env.DATABASE_URL
-      ? new PostgresBusinessPersistence(process.env.DATABASE_URL)
-      : null;
+    deps?.businessPersistence !== undefined
+      ? deps.businessPersistence
+      : accessStore.storageMode === 'postgres' && process.env.DATABASE_URL
+        ? new PostgresBusinessPersistence(process.env.DATABASE_URL)
+        : null;
   const businessBundle = {
     accessStore,
     requests,
@@ -98,17 +101,30 @@ export function createApp(deps?: AppDependencies) {
   });
 
   app.use('*', async (c, next) => {
+    const isWrite = ['POST', 'PATCH', 'PUT', 'DELETE'].includes(c.req.method);
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    let finishBusinessRequest: ((shouldPersist?: boolean) => Promise<void>) | null = null;
     try {
-      await Promise.race([
-        Promise.all([
-          accessStore.ensureReady(),
-          businessPersistence ? businessPersistence.ensureReady(businessBundle) : Promise.resolve(),
-        ]),
+      const businessReadyPromise = businessPersistence
+        ? businessPersistence.beginRequest(businessBundle, isWrite).then((finish) => {
+            if (timedOut) {
+              void finish(false);
+              return null;
+            }
+            return finish;
+          })
+        : Promise.resolve(null);
+      const [, finish] = await Promise.race([
+        Promise.all([accessStore.ensureReady(), businessReadyPromise]),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('READINESS_TIMEOUT')), 8_000);
+          timer = setTimeout(() => {
+            timedOut = true;
+            reject(new Error('READINESS_TIMEOUT'));
+          }, 8_000);
         }),
       ]);
+      finishBusinessRequest = finish;
     } catch (error) {
       const requestId = c.res.headers.get('X-Request-Id') ?? crypto.randomUUID();
       console.error('[ebudgeting-kodein] PostgreSQL readiness failed', {
@@ -126,14 +142,19 @@ export function createApp(deps?: AppDependencies) {
     } finally {
       clearTimeout(timer);
     }
-    await next();
-    if (businessPersistence && ['POST', 'PATCH', 'PUT', 'DELETE'].includes(c.req.method)) {
-      businessPersistence.enqueueSync(businessBundle);
+
+    let handlerFailed = false;
+    try {
+      await next();
+    } catch (err) {
+      handlerFailed = true;
+      throw err;
+    } finally {
+      await Promise.all([
+        accessStore.flush(),
+        finishBusinessRequest ? finishBusinessRequest(!handlerFailed && isWrite) : Promise.resolve(),
+      ]);
     }
-    await Promise.all([
-      accessStore.flush(),
-      businessPersistence ? businessPersistence.flush() : Promise.resolve(),
-    ]);
   });
 
   app.route('/app', createAccessRoutes(accessStore, failureLimiter));
