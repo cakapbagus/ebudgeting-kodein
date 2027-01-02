@@ -35,6 +35,7 @@ interface DashboardData {
 }
 
 export function DashboardPage({ role }: { role: RoleCode }) {
+  const showNotifications = role !== 'admin' && role !== 'api_manager';
   const { data, isLoading, error } = useQuery({
     queryKey: ['dashboard', role],
     queryFn: () => apiJson<DashboardData>('/api/app/dashboard'),
@@ -59,7 +60,9 @@ export function DashboardPage({ role }: { role: RoleCode }) {
 
       {data && (
         <>
-          <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <section
+            className={`grid grid-cols-1 gap-3 ${showNotifications ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}
+          >
             <Link
               to="/tugas"
               className="rounded-xl border border-[#D9E2E5] bg-white p-4 transition-colors hover:border-[#00645C]"
@@ -78,15 +81,17 @@ export function DashboardPage({ role }: { role: RoleCode }) {
                 {data.counts.my_requests_active}
               </p>
             </Link>
-            <Link
-              to="/notifikasi"
-              className="rounded-xl border border-[#D9E2E5] bg-white p-4 transition-colors hover:border-[#00645C]"
-            >
-              <p className="text-xs font-medium text-[#475D68]">Notifikasi belum dibaca</p>
-              <p className="tabular-nums mt-1 text-2xl font-semibold text-[#172D36]">
-                {data.counts.unread_notifications}
-              </p>
-            </Link>
+            {showNotifications && (
+              <Link
+                to="/notifikasi"
+                className="rounded-xl border border-[#D9E2E5] bg-white p-4 transition-colors hover:border-[#00645C]"
+              >
+                <p className="text-xs font-medium text-[#475D68]">Notifikasi belum dibaca</p>
+                <p className="tabular-nums mt-1 text-2xl font-semibold text-[#172D36]">
+                  {data.counts.unread_notifications}
+                </p>
+              </Link>
+            )}
           </section>
 
           {data.budget && (

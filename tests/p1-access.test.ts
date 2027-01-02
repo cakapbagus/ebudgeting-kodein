@@ -42,6 +42,27 @@ describe('P1 Identitas, RBAC, MFA & Delegasi', () => {
     expect(createRes.status).toBe(201);
   });
 
+  it('Admin tidak bisa mengedit akun admin atau superadmin', async () => {
+    const store = new AccessStore();
+    store.seedDefaultUsers();
+    const app = createApp({ accessStore: store });
+
+    for (const id of ['u-admin-1', 'env-superadmin']) {
+      const res = await app.request(`/api/app/pengguna/${id}`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: 'Bearer tok-admin',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ display_name: 'Nama baru', roles: ['staff'], status: 'inactive' }),
+      });
+      expect(res.status).toBe(403);
+      expect((await res.json()).code).toBe('FORBIDDEN');
+    }
+    expect(store.users.get('u-admin-1')?.roles).toContain('admin');
+    expect(store.users.get('u-admin-1')?.status).toBe('active');
+  });
+
   it('MFA wajib untuk Finance, Kepsek, Yayasan, dan Admin; akun nonaktif langsung ditolak', async () => {
     const store = new AccessStore();
     store.seedDefaultUsers();

@@ -1,7 +1,7 @@
 import { hasRolePermission, ROLES, type RoleCode, SUPERADMIN_ROLE } from '@shared/permissions';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Settings } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { MfaStepUpModal } from '../components/MfaStepUpModal';
 import type { FreshAuthRequirement } from '../lib/mfa';
@@ -97,7 +97,11 @@ const NAV_ITEMS = [
     label: 'Laporan',
     check: (r: RoleCode) => hasRolePermission(r, 'report.read'),
   },
-  { path: '/notifikasi', label: 'Notifikasi', check: () => true },
+  {
+    path: '/notifikasi',
+    label: 'Notifikasi',
+    check: (r: RoleCode) => r !== 'admin' && r !== 'api_manager',
+  },
   {
     path: '/admin',
     label: 'Administrasi',
@@ -198,6 +202,13 @@ function AppShell({
 
   const visibleNav = NAV_ITEMS.filter((item) => item.check(role));
   const canCreateRequest = visibleNav.some((item) => item.path === '/pengajuan');
+  const canViewNotifications = visibleNav.some((item) => item.path === '/notifikasi');
+  const mobileNavColsClass =
+    canCreateRequest && canViewNotifications
+      ? 'grid-cols-5'
+      : canCreateRequest || canViewNotifications
+        ? 'grid-cols-4'
+        : 'grid-cols-3';
 
   const handleRoleChange = async (nextRole: RoleCode) => {
     if (!userRoles.includes(nextRole) || nextRole === role) return;
@@ -467,7 +478,14 @@ function AppShell({
                 </GuardedRoute>
               }
             />
-            <Route path="/notifikasi" element={<NotificationsPage />} />
+            <Route
+              path="/notifikasi"
+              element={
+                <GuardedRoute allowed={canViewNotifications}>
+                  <NotificationsPage />
+                </GuardedRoute>
+              }
+            />
             <Route path="/akun" element={<AccountPage />} />
             <Route
               path="/admin"
@@ -562,9 +580,7 @@ function AppShell({
 
       <nav
         aria-label="Navigasi ponsel"
-        className={`fixed inset-x-0 bottom-0 z-20 grid border-t border-[#D9E2E5] bg-white pb-[env(safe-area-inset-bottom)] text-center text-xs lg:hidden ${
-          canCreateRequest ? 'grid-cols-5' : 'grid-cols-4'
-        }`}
+        className={`fixed inset-x-0 bottom-0 z-20 grid border-t border-[#D9E2E5] bg-white pb-[env(safe-area-inset-bottom)] text-center text-xs lg:hidden ${mobileNavColsClass}`}
       >
         <Link
           to="/"
@@ -586,12 +602,14 @@ function AppShell({
             Buat
           </Link>
         )}
-        <Link
-          to="/notifikasi"
-          className="flex min-h-12 items-center justify-center px-1 font-medium text-[#172D36]"
-        >
-          Info
-        </Link>
+        {canViewNotifications && (
+          <Link
+            to="/notifikasi"
+            className="flex min-h-12 items-center justify-center px-1 font-medium text-[#172D36]"
+          >
+            Info
+          </Link>
+        )}
         <button
           type="button"
           onClick={() => setDrawerOpen(true)}
@@ -681,6 +699,7 @@ function SuperadminShell({
             element={
               <UsersPage
                 currentUserId={session.profile?.id}
+                canEditPrivilegedUsers
                 canResetMfa
                 actorMfa={session.mfa ?? null}
               />
@@ -775,11 +794,23 @@ function AuthGate() {
   );
 }
 
+const OpenApiPage = lazy(() => import('../pages/OpenApiPage'));
+
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <AuthGate />
+        <Routes>
+          <Route
+            path="/openapi"
+            element={
+              <Suspense fallback={<p role="status" className="p-4">Memuat dokumentasi…</p>}>
+                <OpenApiPage />
+              </Suspense>
+            }
+          />
+          <Route path="*" element={<AuthGate />} />
+        </Routes>
       </BrowserRouter>
     </QueryClientProvider>
   );

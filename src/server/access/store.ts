@@ -2318,10 +2318,20 @@ export class AccessStore {
     userId: string,
     patch: { status?: 'active' | 'inactive'; roles?: RoleCode[]; displayName?: string },
     meta?: RequestMeta,
-  ): { user: ReturnType<AccessStore['toSafeUser']>; revokedSessions: number } | { error: string } {
+  ):
+    | { user: ReturnType<AccessStore['toSafeUser']>; revokedSessions: number }
+    | { error: string; code: 'FORBIDDEN' | 'NOT_FOUND' } {
     const user = this.users.get(userId);
+    if (
+      actor.activeRole === 'admin' &&
+      (userId === SUPERADMIN_USER_ID ||
+        user?.roles.includes('admin') ||
+        user?.roles.includes(SUPERADMIN_ROLE))
+    ) {
+      return { error: 'Admin tidak dapat mengedit akun admin atau superadmin.', code: 'FORBIDDEN' };
+    }
     if (!user || user.status === 'archived') {
-      return { error: 'Pengguna tidak ditemukan.' };
+      return { error: 'Pengguna tidak ditemukan.', code: 'NOT_FOUND' };
     }
     const before = {
       status: user.status,

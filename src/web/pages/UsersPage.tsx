@@ -1,8 +1,10 @@
 import {
   ADDON_ROLES,
+  type AllRoleCode,
   PRIMARY_ROLES,
   type PrimaryRoleCode,
   type RoleCode,
+  SUPERADMIN_ROLE,
   validateRoleSelection,
 } from '@shared/permissions';
 import { useCallback, useEffect, useState } from 'react';
@@ -38,6 +40,7 @@ const USER_STATUS_LABELS: Record<ManagedUser['status'], string> = {
 
 interface UsersPageProps {
   currentUserId?: string;
+  canEditPrivilegedUsers?: boolean;
   canResetMfa?: boolean;
   actorMfa?: MfaSummary | null;
 }
@@ -97,6 +100,7 @@ function RoleChoices({ user, defaultRoles }: { user: ManagedUser; defaultRoles: 
 
 export function UsersPage({
   currentUserId,
+  canEditPrivilegedUsers = false,
   canResetMfa = false,
   actorMfa = null,
 }: UsersPageProps = {}) {
@@ -184,6 +188,10 @@ export function UsersPage({
     setSelectedPrimaryRole('staff');
     setSelectedAddonRoles([]);
     await loadUsers();
+  }
+
+  function canEditUser({ roles }: { roles: readonly AllRoleCode[] }) {
+    return canEditPrivilegedUsers || (!roles.includes('admin') && !roles.includes(SUPERADMIN_ROLE));
   }
 
   async function handleToggleStatus(user: ManagedUser) {
@@ -564,13 +572,16 @@ export function UsersPage({
                   <td className="px-4 py-3 text-xs text-[#52656D]">{u.active_sessions} aktif</td>
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleStatus(u)}
-                        className="text-xs px-2.5 py-1 rounded border border-[#C6D5DC] hover:bg-[#F4F7F8]"
-                      >
-                        {u.status === 'active' ? 'Nonaktifkan' : 'Aktifkan'}
-                      </button>
+                      {canEditUser(u) && u.status !== 'pending' && (
+                        <button
+                          type="button"
+                          disabled={savingUser}
+                          onClick={() => setEditingUserId(u.id)}
+                          className="rounded border border-[#C6D5DC] px-2.5 py-1 text-xs hover:bg-[#F4F7F8] disabled:opacity-50"
+                        >
+                          Edit Peran
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => void handleResetPassword(u)}
@@ -593,16 +604,6 @@ export function UsersPage({
                             Reset MFA
                           </button>
                         )}
-                      {u.status !== 'pending' && (
-                        <button
-                          type="button"
-                          disabled={savingUser}
-                          onClick={() => setEditingUserId(u.id)}
-                          className="rounded border border-[#C6D5DC] px-2.5 py-1 text-xs hover:bg-[#F4F7F8] disabled:opacity-50"
-                        >
-                          Edit Peran
-                        </button>
-                      )}
                       <button
                         type="button"
                         onClick={() => void handleRevokeSessions(u)}
@@ -610,6 +611,19 @@ export function UsersPage({
                       >
                         Cabut Sesi
                       </button>
+                      {canEditUser(u) && (
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleStatus(u)}
+                          className={`text-xs px-2.5 py-1 rounded border ${
+                            u.status === 'active'
+                              ? 'border-red-200 text-red-700 hover:bg-red-50'
+                              : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
+                          }`}
+                        >
+                          {u.status === 'active' ? 'Nonaktifkan' : 'Aktifkan'}
+                        </button>
+                      )}
                     </div>
                     {resetMfaUserId === u.id && (
                       <form

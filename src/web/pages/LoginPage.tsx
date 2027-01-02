@@ -7,6 +7,7 @@ import {
 } from '@simplewebauthn/browser';
 import QRCode from 'qrcode';
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { HoneypotField } from '../components/HoneypotField';
 import { MfaStepUpModal } from '../components/MfaStepUpModal';
 import { PasswordInput } from '../components/PasswordInput';
@@ -1062,6 +1063,16 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
               {loading ? 'Menyimpan...' : 'Simpan Password Baru'}
             </button>
           </form>
+        )}
+        {!session?.authenticated && (
+          <footer className="mt-4 border-t border-[#C6D5DC] pt-2 text-center">
+            <Link
+              to="/openapi"
+              className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm font-medium text-[#00645C] underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
+            >
+              Dokumentasi OpenAPI
+            </Link>
+          </footer>
         )}
       </div>
     </div>

@@ -1088,7 +1088,10 @@ export function createAccessRoutes(
       },
     );
     if ('error' in updated) {
-      return c.json({ code: 'NOT_FOUND', message: updated.error, request_id: reqId }, 404);
+      return c.json(
+        { code: updated.code, message: updated.error, request_id: reqId },
+        updated.code === 'FORBIDDEN' ? 403 : 404,
+      );
     }
     return c.json({
       id: updated.user.id,
@@ -1225,16 +1228,33 @@ export function createAccessRoutes(
     const outcome =
       outcomeParam === 'success' || outcomeParam === 'failure' ? outcomeParam : undefined;
     const limitParam = Number(c.req.query('limit') ?? '200');
-    const items = store.forensicAudit.list({
+    const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(limitParam, 1000) : 200;
+    const pageParam = c.req.query('page');
+    const matches = store.forensicAudit.list({
       from: c.req.query('from') || undefined,
       to: c.req.query('to') || undefined,
       actor: c.req.query('actor') || undefined,
       action: c.req.query('action') || undefined,
       outcome,
       q: c.req.query('q') || undefined,
-      limit: Number.isFinite(limitParam) && limitParam > 0 ? Math.min(limitParam, 1000) : 200,
+      limit: pageParam === undefined ? limit : undefined,
     });
-    return c.json({ items, storage_mode: store.storageMode });
+    if (pageParam === undefined) {
+      return c.json({ items: matches, storage_mode: store.storageMode });
+    }
+
+    const pageSize = Math.max(1, Math.floor(limit));
+    const totalPages = Math.max(1, Math.ceil(matches.length / pageSize));
+    const requestedPage = Number(pageParam);
+    const page = Number.isSafeInteger(requestedPage)
+      ? Math.min(totalPages, Math.max(1, requestedPage))
+      : 1;
+    const offset = (page - 1) * pageSize;
+    return c.json({
+      items: matches.slice(offset, offset + pageSize),
+      storage_mode: store.storageMode,
+      pagination: { page, totalPages, total: matches.length },
+    });
   });
 
   router.post('/audit/verify', requirePermission(store, 'audit.read'), (c) => {

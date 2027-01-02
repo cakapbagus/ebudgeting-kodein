@@ -211,6 +211,24 @@ describe('Superadmin via ENV, Auth Login/TOTP, User Management & Forensic Audit'
       expect(verifyData.valid).toBe(true);
       expect(verifyData.totalEntries).toBeGreaterThanOrEqual(6);
 
+      const [firstPage, secondPage, fullList] = await Promise.all(
+        ['&page=1&limit=1', '&page=2&limit=1', ''].map(async (query) => {
+          const response = await app.request(`/api/app/audit?action=auth.login${query}`, {
+            headers: { Cookie: cookie },
+          });
+          expect(response.status).toBe(200);
+          return response.json();
+        }),
+      );
+      expect(fullList.items.length).toBeGreaterThanOrEqual(2);
+      expect(firstPage.items).toEqual(fullList.items.slice(0, 1));
+      expect(secondPage.items).toEqual(fullList.items.slice(1, 2));
+      expect(secondPage.pagination).toEqual({
+        page: 2,
+        totalPages: fullList.items.length,
+        total: fullList.items.length,
+      });
+
       const exportRes = await app.request('/api/app/audit/export?format=csv', {
         headers: { Cookie: cookie },
       });
