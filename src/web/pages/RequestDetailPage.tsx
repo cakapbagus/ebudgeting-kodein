@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AttachmentUploader, type UploadedAttachment } from '../components/AttachmentUploader';
+import { RequestRoadmap } from '../components/RequestRoadmap';
 import {
   apiJson,
   formatRupiah,
@@ -245,6 +246,8 @@ export function RequestDetailPage() {
           )}
         </div>
       </header>
+
+      <RequestRoadmap request={req} />
 
       {feedback && (
         <div className="rounded-lg border border-[#D9E2E5] bg-white p-3 text-sm text-[#172D36]">
