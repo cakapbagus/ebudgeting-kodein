@@ -167,4 +167,145 @@ describe('Workspace routes & session role binding', () => {
     });
     expect(revokeKey.status).toBe(200);
   });
+
+  test('unprocessed submitted requests can be edited (re-routing tasks) and deleted, but locked once processed', async () => {
+    const store = new AccessStore();
+    store.seedDefaultUsers();
+    const app = createApp({ accessStore: store });
+
+    // 1. Staff submits an advance request <= 1jt (goes to review -> kepsek)
+    const createRes = await app.request('/api/app/pengajuan', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-staff', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'advance',
+        title: 'DP Kegiatan Lomba',
+        reason: 'Persiapan lomba',
+        submit_now: true,
+        lines: [{ description: 'Konsumsi', requested_qty: 1, unit_price_rp: 500_000 }],
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      request: { id: string; status: string; is_unprocessed: boolean; total_rp: number };
+    };
+    expect(created.request.status).toBe('review');
+    expect(created.request.is_unprocessed).toBe(true);
+
+    // 2. Edit unprocessed request and increase total > 1jt -> re-routes task to yayasan + cc kepsek
+    const editRes = await app.request(`/api/app/pengajuan/${created.request.id}`, {
+      method: 'PATCH',
+      headers: { Authorization: 'Bearer tok-staff', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'DP Kegiatan Lomba (Diperbarui)',
+        lines: [{ description: 'Konsumsi & Transport', requested_qty: 1, unit_price_rp: 1_500_000 }],
+      }),
+    });
+    expect(editRes.status).toBe(200);
+    const edited = (await editRes.json()) as {
+      request: { title: string; total_rp: number; is_unprocessed: boolean };
+    };
+    expect(edited.request.title).toBe('DP Kegiatan Lomba (Diperbarui)');
+    expect(edited.request.total_rp).toBe(1_500_000);
+    expect(edited.request.is_unprocessed).toBe(true);
+
+    // Yayasan should now have the open approval task
+    const yayasanTasks = await app.request('/api/app/tugas', {
+      headers: { Authorization: 'Bearer tok-yayasan' },
+    });
+    const yayasanJson = (await yayasanTasks.json()) as { items: Array<{ request_id: string }> };
+    expect(yayasanJson.items.some((t) => t.request_id === created.request.id)).toBe(true);
+
+    // 3. Another user cannot edit or delete
+    const otherDelete = await app.request(`/api/app/pengajuan/${created.request.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer tok-finance' },
+    });
+    expect(otherDelete.status).toBe(409);
+
+    // 4. Staff deletes unprocessed submitted request -> succeeds & removes open tasks
+    const delRes = await app.request(`/api/app/pengajuan/${created.request.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer tok-staff' },
+    });
+    expect(delRes.status).toBe(200);
+
+    const yayasanTasksAfter = await app.request('/api/app/tugas', {
+      headers: { Authorization: 'Bearer tok-yayasan' },
+    });
+    const yayasanAfterJson = (await yayasanTasksAfter.json()) as {
+      items: Array<{ request_id: string }>;
+    };
+    expect(yayasanAfterJson.items.some((t) => t.request_id === created.request.id)).toBe(false);
+
+    // 5. Once processed (approved by kepsek), edit and delete must be rejected
+    const req2Res = await app.request('/api/app/pengajuan', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-staff', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'advance',
+        title: 'DP Seminar',
+        submit_now: true,
+        lines: [{ description: 'Banner', requested_qty: 1, unit_price_rp: 300_000 }],
+      }),
+    });
+    const req2 = (await req2Res.json()) as { request: { id: string } };
+
+    const approveRes = await app.request(`/api/app/tugas/${req2.request.id}/keputusan`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-kepsek', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ result: 'approve', reason: 'Setuju' }),
+    });
+    expect(approveRes.status).toBe(200);
+
+    const detailAfter = await app.request(`/api/app/pengajuan/${req2.request.id}`, {
+      headers: { Authorization: 'Bearer tok-staff' },
+    });
+    const detailJson = (await detailAfter.json()) as { request: { is_unprocessed: boolean } };
+    expect(detailJson.request.is_unprocessed).toBe(false);
+
+    const lockedEdit = await app.request(`/api/app/pengajuan/${req2.request.id}`, {
+      method: 'PATCH',
+      headers: { Authorization: 'Bearer tok-staff', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Coba Ubah' }),
+    });
+    expect(lockedEdit.status).toBe(409);
+
+    const lockedDelete = await app.request(`/api/app/pengajuan/${req2.request.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer tok-staff' },
+    });
+    expect(lockedDelete.status).toBe(409);
+
+    // 6. Template creation & deletion (owner allowed, unrelated staff/finance denied, automation manager allowed)
+    const tplCreate = await app.request('/api/app/templat', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-staff', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'goods',
+        title: 'ATK Bulanan',
+        lines: [{ description: 'Kertas A4', requested_qty: 2, unit_price_rp: 55_000 }],
+      }),
+    });
+    expect(tplCreate.status).toBe(201);
+    const tplJson = (await tplCreate.json()) as { template: { id: string } };
+
+    const tplDeleteForbidden = await app.request(`/api/app/templat/${tplJson.template.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer tok-finance' },
+    });
+    expect(tplDeleteForbidden.status).toBe(403);
+
+    const tplDeleteOk = await app.request(`/api/app/templat/${tplJson.template.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer tok-staff' },
+    });
+    expect(tplDeleteOk.status).toBe(200);
+
+    const tplListAfter = await app.request('/api/app/templat', {
+      headers: { Authorization: 'Bearer tok-staff' },
+    });
+    const tplListJson = (await tplListAfter.json()) as { items: Array<{ id: string }> };
+    expect(tplListJson.items.some((t) => t.id === tplJson.template.id)).toBe(false);
+  });
 });

@@ -1,9 +1,14 @@
 import { REQUEST_KIND_CREATE_PERMISSION, type RequestKind } from '@shared/domain';
 import { hasRolePermission, type RoleCode } from '@shared/permissions';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AttachmentUploader, type UploadedAttachment } from '../components/AttachmentUploader';
+import {
+  DeleteRequestModal,
+  type EditableRequestData,
+  EditRequestModal,
+} from '../components/RequestActionModals';
 import {
   apiJson,
   formatRupiah,
@@ -11,15 +16,7 @@ import {
   REQUEST_STATUS_LABELS,
 } from '../lib/format';
 
-interface RequestSummary {
-  id: string;
-  number: string | null;
-  kind: string;
-  title: string;
-  status: string;
-  total_rp: number;
-  urgent: boolean;
-}
+type RequestSummary = EditableRequestData;
 
 interface LineDraft {
   description: string;
@@ -28,25 +25,6 @@ interface LineDraft {
   unit_price_rp: string;
   target_location_id: string;
   vendor_id: string;
-}
-
-interface TemplateItem {
-  id: string;
-  kind: RequestKind;
-  title: string;
-  frequency: 'once' | 'weekly' | 'monthly';
-  favorite: boolean;
-  approved: boolean;
-  version: number;
-  total_rp: number;
-  manual_bank_account: string | null;
-  lines: Array<{
-    description: string;
-    requested_qty: number;
-    unit_price_rp: number;
-    target_location_id: string | null;
-    vendor_id: string | null;
-  }>;
 }
 
 const CREATABLE_KINDS: RequestKind[] = [
@@ -62,11 +40,13 @@ const CREATABLE_KINDS: RequestKind[] = [
 
 export function RequestsPage() {
   const qc = useQueryClient();
+  const formSectionRef = useRef<HTMLElement | null>(null);
   const { data: account } = useQuery({
     queryKey: ['account-lite'],
-    queryFn: () => apiJson<{ active_role: RoleCode }>('/api/app/akun'),
+    queryFn: () => apiJson<{ id: string; active_role: RoleCode }>('/api/app/akun'),
   });
   const activeRole: RoleCode = account?.active_role ?? 'staff';
+  const currentUserId = account?.id ?? '';
   const allowedKinds = CREATABLE_KINDS.filter((k) =>
     hasRolePermission(activeRole, REQUEST_KIND_CREATE_PERMISSION[k]),
   );
@@ -91,82 +71,59 @@ export function RequestsPage() {
   const [isMicroEmergency, setIsMicroEmergency] = useState(false);
   const [budgetCause, setBudgetCause] = useState('');
   const [budgetAllocation, setBudgetAllocation] = useState('');
-  const [selectedTemplateId, setSelectedTemplateId] = useState('');
   const [uploaded, setUploaded] = useState<UploadedAttachment[]>([]);
   const [message, setMessage] = useState('');
+  const [editingRequest, setEditingRequest] = useState<RequestSummary | null>(null);
+  const [deletingRequest, setDeletingRequest] = useState<RequestSummary | null>(null);
 
-  const canApproveTemplate = hasRolePermission(activeRole, 'approval.automation.configure');
+  const canCreateRecurring =
+    hasRolePermission(activeRole, 'request.goods.create') ||
+    hasRolePermission(activeRole, 'request.funds.create') ||
+    hasRolePermission(activeRole, 'request.capex.create');
 
-  const { data: tplData, error: tplError } = useQuery({
-    queryKey: ['templates'],
-    queryFn: () => apiJson<{ items: TemplateItem[] }>('/api/app/templat'),
-  });
-
-  const saveTplMutation = useMutation({
-    mutationFn: () =>
-      apiJson('/api/app/templat', {
-        method: 'POST',
-        body: JSON.stringify({
-          kind,
-          title: title.trim(),
-          frequency: 'monthly',
-          favorite: true,
-          manual_bank_account: manualBankAccount || undefined,
-          lines: lines.map((l) => ({
-            description: l.description.trim() || title.trim(),
-            requested_qty: Math.max(1, Number(l.requested_qty) || 1),
-            unit_price_rp: Math.max(0, Number(l.unit_price_rp) || 0),
-            target_location_id: l.target_location_id.trim() || undefined,
-            vendor_id: l.vendor_id.trim() || undefined,
-          })),
-        }),
-      }),
-    onSuccess: () => {
-      setMessage('Templat berulang berhasil disimpan (F07/F17).');
-      void qc.invalidateQueries({ queryKey: ['templates'] });
-    },
-    onError: (err) => setMessage((err as Error).message),
-  });
-
-  const approveTplMutation = useMutation({
-    mutationFn: (tplId: string) => apiJson(`/api/app/templat/${tplId}/sahkan`, { method: 'POST' }),
-    onSuccess: () => {
-      setMessage('Templat disahkan untuk persetujuan otomatis (F07/D5).');
-      void qc.invalidateQueries({ queryKey: ['templates'] });
-    },
-    onError: (err) => setMessage((err as Error).message),
-  });
-
-  const favTplMutation = useMutation({
-    mutationFn: (tplId: string) => apiJson(`/api/app/templat/${tplId}/favorit`, { method: 'POST' }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['templates'] }),
-  });
-
-  const duplicateMutation = useMutation({
-    mutationFn: (reqId: string) => apiJson(`/api/app/pengajuan/${reqId}/duplikasi`, { method: 'POST' }),
-    onSuccess: () => {
-      setMessage('Pengajuan berhasil diduplikasi ke draf baru tanpa bukti lama (F17).');
-      void qc.invalidateQueries({ queryKey: ['requests'] });
-    },
-    onError: (err) => setMessage((err as Error).message),
-  });
-
-  function applyTemplate(tpl: TemplateItem) {
-    setSelectedTemplateId(tpl.id);
-    if (allowedKinds.includes(tpl.kind)) setKind(tpl.kind);
-    setTitle(tpl.title);
-    setManualBankAccount(tpl.manual_bank_account ?? '');
+  function applyRequestToForm(item: RequestSummary) {
+    if (!allowedKinds.includes(item.kind as RequestKind)) {
+      setMessage(
+        `Peran aktif Anda tidak memiliki izin untuk membuat pengajuan jenis ${REQUEST_KIND_LABELS[item.kind] ?? item.kind}.`,
+      );
+      return;
+    }
+    setKind(item.kind as RequestKind);
+    setTitle(item.title);
+    setReason(item.reason ?? '');
+    setUrgent(Boolean(item.urgent));
+    setUrgencyReason(item.urgency_reason ?? '');
+    setActivityEndYmd(item.activity_end_ymd ?? '');
+    setManualBankAccount(item.manual_bank_account ?? '');
+    setIsMicroEmergency(Boolean(item.is_micro_emergency));
+    setBudgetCause(item.budget_cause ?? '');
+    setBudgetAllocation(item.budget_allocation ?? '');
+    setUploaded([]);
     setLines(
-      tpl.lines.map((l) => ({
-        description: l.description,
-        requested_qty: String(l.requested_qty),
-        allocated_qty: '0',
-        unit_price_rp: String(l.unit_price_rp),
-        target_location_id: l.target_location_id ?? '',
-        vendor_id: l.vendor_id ?? '',
-      })),
+      item.lines.length > 0
+        ? item.lines.map((l) => ({
+            description: l.description,
+            requested_qty: String(l.requested_qty),
+            allocated_qty: String(l.allocated_qty),
+            unit_price_rp: String(l.unit_price_rp),
+            target_location_id: l.target_location_id ?? '',
+            vendor_id: l.vendor_id ?? '',
+          }))
+        : [
+            {
+              description: '',
+              requested_qty: '1',
+              allocated_qty: '0',
+              unit_price_rp: '0',
+              target_location_id: '',
+              vendor_id: '',
+            },
+          ],
     );
-    setMessage(`Templat "${tpl.title}" diterapkan ke formulir.`);
+    setMessage(
+      `Formulir "Buat Pengajuan Baru" diisi otomatis dari "${item.title}". Silakan periksa sebelum mengirim.`,
+    );
+    formSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   useEffect(() => {
@@ -206,6 +163,33 @@ export function RequestsPage() {
     queryFn: () => apiJson<{ items: RequestSummary[] }>('/api/app/pengajuan'),
   });
 
+  function resetForm(showNotice = false) {
+    setKind(allowedKinds[0] ?? 'goods');
+    setTitle('');
+    setReason('');
+    setUrgent(false);
+    setUrgencyReason('');
+    setActivityEndYmd('');
+    setManualBankAccount('');
+    setIsMicroEmergency(false);
+    setBudgetCause('');
+    setBudgetAllocation('');
+    setUploaded([]);
+    setLines([
+      {
+        description: '',
+        requested_qty: '1',
+        allocated_qty: '0',
+        unit_price_rp: '50000',
+        target_location_id: '',
+        vendor_id: '',
+      },
+    ]);
+    if (showNotice) {
+      setMessage('Formulir pengajuan telah direset.');
+    }
+  }
+
   const createMutation = useMutation({
     mutationFn: (submitNow: boolean) =>
       apiJson('/api/app/pengajuan', {
@@ -221,7 +205,6 @@ export function RequestsPage() {
           is_micro_emergency: kind === 'reimbursement' ? isMicroEmergency : false,
           budget_cause: kind === 'budget_increase' ? budgetCause : undefined,
           budget_allocation: kind === 'budget_increase' ? budgetAllocation : undefined,
-          template_id: selectedTemplateId || undefined,
           attachment_ids: uploaded.map((u) => u.id),
           submit_now: submitNow,
           lines: lines.map((l) => ({
@@ -235,28 +218,8 @@ export function RequestsPage() {
         }),
       }),
     onSuccess: (_res, submitNow) => {
+      resetForm(false);
       setMessage(submitNow ? 'Pengajuan berhasil dikirim.' : 'Draf pengajuan berhasil disimpan.');
-      setTitle('');
-      setReason('');
-      setUrgent(false);
-      setUrgencyReason('');
-      setActivityEndYmd('');
-      setManualBankAccount('');
-      setIsMicroEmergency(false);
-      setBudgetCause('');
-      setBudgetAllocation('');
-      setSelectedTemplateId('');
-      setUploaded([]);
-      setLines([
-        {
-          description: '',
-          requested_qty: '1',
-          allocated_qty: '0',
-          unit_price_rp: '50000',
-          target_location_id: '',
-          vendor_id: '',
-        },
-      ]);
       void qc.invalidateQueries({ queryKey: ['requests'] });
       void qc.invalidateQueries({ queryKey: ['dashboard'] });
     },
@@ -265,14 +228,27 @@ export function RequestsPage() {
 
   return (
     <div className="space-y-6">
-      <header className="border-b border-[#D9E2E5] pb-4">
-        <h1 className="text-2xl font-semibold text-[#172D36]">Pengajuan Saya</h1>
-        <p className="mt-1 text-sm text-[#475D68]">
-          Jenis formulir menyesuaikan kewenangan peran aktif Anda. Pratinjau jalur otomatis ditampilkan sebelum kirim.
-        </p>
+      <header className="flex flex-wrap items-end justify-between gap-3 border-b border-[#D9E2E5] pb-4">
+        <div>
+          <h1 className="text-2xl font-semibold text-[#172D36]">Pengajuan Saya</h1>
+          <p className="mt-1 text-sm text-[#475D68]">
+            Jenis formulir menyesuaikan kewenangan peran aktif Anda. Daftar di bawah hanya menampilkan pengajuan milik Anda.
+          </p>
+        </div>
+        {canCreateRecurring && (
+          <Link
+            to="/pengajuan-berulang"
+            className="inline-flex min-h-10 items-center rounded-lg border border-[#00645C] px-3.5 text-xs font-medium text-[#00645C] hover:bg-[#DCF5F0]"
+          >
+            Kelola Pengajuan Berulang →
+          </Link>
+        )}
       </header>
 
-      <section className="rounded-xl border border-[#D9E2E5] bg-white p-4 sm:p-5 space-y-4">
+      <section
+        ref={formSectionRef}
+        className="rounded-xl border border-[#D9E2E5] bg-white p-4 sm:p-5 space-y-4"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-semibold text-[#172D36]">Buat Pengajuan Baru</h2>
           <span className="rounded-lg bg-[#F4F7F8] px-3 py-1 text-xs font-medium text-[#172D36]">
@@ -318,7 +294,7 @@ export function RequestsPage() {
 
         {isCombinedTech && (
           <div className="rounded-lg border border-teal-200 bg-teal-50/70 p-3 text-xs text-teal-900">
-            <strong>Formulir Gabungan Teknis (D4/F04):</strong> Isi Target Inventori/Aset pada setiap item yang dibeli. Persetujuan teknis tercatat otomatis saat dikirim.
+            <strong>Formulir Gabungan Teknis :</strong> Isi Target Inventori/Aset pada setiap item yang dibeli. Persetujuan teknis tercatat otomatis saat dikirim.
           </div>
         )}
 
@@ -476,14 +452,14 @@ export function RequestsPage() {
               checked={isMicroEmergency}
               onChange={(e) => setIsMicroEmergency(e.target.checked)}
             />
-            Nota tulisan tangan tanpa stempel (kebutuhan mikro darurat — memerlukan pengecualian Kepsek, F03)
+            Nota tulisan tangan tanpa stempel (kebutuhan mikro darurat — memerlukan pengecualian Kepsek)
           </label>
         )}
 
         {kind === 'budget_increase' && (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="text-xs font-medium text-[#475D68]">
-              Penyebab kekurangan pagu (F06)
+              Penyebab kekurangan pagu
               <input
                 type="text"
                 value={budgetCause}
@@ -493,7 +469,7 @@ export function RequestsPage() {
               />
             </label>
             <label className="text-xs font-medium text-[#475D68]">
-              Peruntukan dana tambahan (F06)
+              Peruntukan dana tambahan
               <input
                 type="text"
                 value={budgetAllocation}
@@ -569,74 +545,22 @@ export function RequestsPage() {
           </button>
           <button
             type="button"
+            disabled={createMutation.isPending}
+            onClick={() => resetForm(true)}
+            className="min-h-11 rounded-lg border border-[#96252A] px-4 text-sm font-medium text-[#96252A] hover:bg-red-50 disabled:opacity-50"
+          >
+            Reset Pengajuan
+          </button>
+          <button
+            type="button"
             disabled={!title.trim() || createMutation.isPending}
             onClick={() => createMutation.mutate(false)}
             className="min-h-11 rounded-lg border border-[#667D87] px-4 text-sm font-medium text-[#172D36] hover:bg-[#F4F7F8] disabled:opacity-50"
           >
             Simpan Draf
           </button>
-          <button
-            type="button"
-            disabled={!title.trim() || saveTplMutation.isPending}
-            onClick={() => saveTplMutation.mutate()}
-            className="min-h-11 rounded-lg border border-[#00645C] px-4 text-sm font-medium text-[#00645C] hover:bg-[#DCF5F0] disabled:opacity-50"
-          >
-            Simpan sebagai Templat
-          </button>
         </div>
       </section>
-
-      {(tplError || (tplData && tplData.items.length > 0)) && (
-        <section className="rounded-xl border border-[#D9E2E5] bg-white p-4 sm:p-5 space-y-3">
-          <h2 className="text-base font-semibold text-[#172D36]">Templat Berulang & Favorit</h2>
-          {tplError && (
-            <p className="text-sm text-[#96252A]">{(tplError as Error).message}</p>
-          )}
-          {tplData && tplData.items.length > 0 && (
-          <ul className="divide-y divide-[#D9E2E5] text-sm">
-            {tplData.items.map((tpl) => (
-              <li key={tpl.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                <div>
-                  <p className="font-medium text-[#172D36]">
-                    {tpl.favorite ? '★ ' : ''}
-                    {tpl.title}{' '}
-                    <span className="text-xs font-normal text-[#475D68]">
-                      ({tpl.frequency} • v{tpl.version} • {tpl.approved ? 'Disahkan' : 'Menunggu Pengesahan'})
-                    </span>
-                  </p>
-                  <p className="tabular-nums text-xs text-[#475D68]">{formatRupiah(tpl.total_rp)}</p>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => applyTemplate(tpl)}
-                    className="rounded-lg bg-[#00645C] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#004D47]"
-                  >
-                    Pakai
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => favTplMutation.mutate(tpl.id)}
-                    className="rounded-lg border border-[#667D87] px-2.5 py-1.5 text-xs text-[#172D36]"
-                  >
-                    {tpl.favorite ? 'Hapus Favorit' : 'Favorit'}
-                  </button>
-                  {canApproveTemplate && !tpl.approved && (
-                    <button
-                      type="button"
-                      onClick={() => approveTplMutation.mutate(tpl.id)}
-                      className="rounded-lg border border-emerald-700 px-2.5 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-50"
-                    >
-                      Sahkan Templat
-                    </button>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
-          )}
-        </section>
-      )}
 
       <section className="rounded-xl border border-[#D9E2E5] bg-white p-4 sm:p-5">
         <h2 className="text-base font-semibold text-[#172D36]">Daftar Pengajuan</h2>
@@ -647,42 +571,92 @@ export function RequestsPage() {
         )}
         {data && data.items.length > 0 && (
           <ul className="mt-3 divide-y divide-[#D9E2E5]">
-            {data.items.map((item) => (
-              <li key={item.id} className="flex items-center justify-between gap-3 py-3 text-sm">
-                <div className="min-w-0">
-                  <Link
-                    to={`/pengajuan/${item.id}`}
-                    className="font-medium text-[#00645C] hover:underline"
-                  >
-                    {item.title}
-                  </Link>
-                  <p className="text-xs text-[#475D68]">
-                    {item.number ?? 'Draf'} • {REQUEST_KIND_LABELS[item.kind] ?? item.kind}
-                  </p>
-                </div>
-                <div className="flex items-center gap-3 shrink-0 text-right">
-                  <button
-                    type="button"
-                    disabled={duplicateMutation.isPending}
-                    onClick={() => duplicateMutation.mutate(item.id)}
-                    className="rounded border border-[#C6D5DC] px-2.5 py-1 text-xs font-medium text-[#172D36] hover:bg-[#F4F7F8]"
-                  >
-                    Duplikasi
-                  </button>
-                  <div>
-                    <p className="tabular-nums font-semibold text-[#172D36]">
-                      {formatRupiah(item.total_rp)}
+            {data.items.map((item) => {
+              const canModify =
+                item.is_unprocessed && Boolean(currentUserId) && item.applicant_id === currentUserId;
+              return (
+                <li
+                  key={item.id}
+                  className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm"
+                >
+                  <div className="min-w-0">
+                    <Link
+                      to={`/pengajuan/${item.id}`}
+                      className="font-medium text-[#00645C] hover:underline"
+                    >
+                      {item.title}
+                    </Link>
+                    <p className="text-xs text-[#475D68]">
+                      {item.number ?? 'Draf'} • {REQUEST_KIND_LABELS[item.kind] ?? item.kind}
                     </p>
-                    <span className="text-xs text-[#475D68]">
-                      {REQUEST_STATUS_LABELS[item.status] ?? item.status}
-                    </span>
                   </div>
-                </div>
-              </li>
-            ))}
+                  <div className="flex flex-wrap items-center gap-3 shrink-0 text-right">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => applyRequestToForm(item)}
+                        className="rounded border border-[#C6D5DC] px-2.5 py-1 text-xs font-medium text-[#172D36] hover:bg-[#F4F7F8]"
+                      >
+                        Ajukan Lagi
+                      </button>
+                      {canModify && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setEditingRequest(item)}
+                            className="rounded border border-[#00645C] px-2.5 py-1 text-xs font-medium text-[#00645C] hover:bg-teal-50"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingRequest(item)}
+                            className="rounded border border-[#96252A] px-2.5 py-1 text-xs font-medium text-[#96252A] hover:bg-red-50"
+                          >
+                            Hapus
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    <div>
+                      <p className="tabular-nums font-semibold text-[#172D36]">
+                        {formatRupiah(item.total_rp)}
+                      </p>
+                      <span className="text-xs text-[#475D68]">
+                        {REQUEST_STATUS_LABELS[item.status] ?? item.status}
+                      </span>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>
+
+      {editingRequest && (
+        <EditRequestModal
+          request={editingRequest}
+          activeRole={activeRole}
+          onClose={() => setEditingRequest(null)}
+          onSaved={(updatedTitle) => {
+            setEditingRequest(null);
+            setMessage(`Pengajuan "${updatedTitle}" berhasil diperbarui.`);
+          }}
+        />
+      )}
+
+      {deletingRequest && (
+        <DeleteRequestModal
+          request={deletingRequest}
+          onClose={() => setDeletingRequest(null)}
+          onDeleted={() => {
+            const deletedTitle = deletingRequest.title;
+            setDeletingRequest(null);
+            setMessage(`Pengajuan "${deletedTitle}" berhasil dihapus.`);
+          }}
+        />
+      )}
     </div>
   );
 }

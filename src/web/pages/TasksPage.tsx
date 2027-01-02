@@ -2,6 +2,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { apiJson, formatRupiah, REQUEST_KIND_LABELS } from '../lib/format';
+import {
+  formatRecurringSchedule,
+  type RecurringTemplateItem,
+} from './RecurringRequestsPage';
 
 interface TaskLine {
   line_no: number;
@@ -54,7 +58,40 @@ export function TasksPage() {
   const { data, isLoading, error } = useQuery({
     queryKey: ['tasks'],
     queryFn: () =>
-      apiJson<{ items: TaskRow[]; action_items: TaskRow[]; cc_items: TaskRow[] }>('/api/app/tugas'),
+      apiJson<{
+        items: TaskRow[];
+        action_items: TaskRow[];
+        cc_items: TaskRow[];
+        template_items?: RecurringTemplateItem[];
+      }>('/api/app/tugas'),
+  });
+
+  const approveTemplateMutation = useMutation({
+    mutationFn: (templateId: string) =>
+      apiJson(`/api/app/templat/${templateId}/sahkan`, { method: 'POST' }),
+    onSuccess: () => {
+      setFeedback('Pengajuan berulang berhasil disahkan.');
+      void qc.invalidateQueries({ queryKey: ['tasks'] });
+      void qc.invalidateQueries({ queryKey: ['templates'] });
+      void qc.invalidateQueries({ queryKey: ['dashboard'] });
+    },
+    onError: (err) => setFeedback((err as Error).message),
+  });
+
+  const rejectTemplateMutation = useMutation({
+    mutationFn: (vars: { templateId: string; reason: string }) =>
+      apiJson(`/api/app/templat/${vars.templateId}/tolak`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: vars.reason }),
+      }),
+    onSuccess: () => {
+      setFeedback('Pengajuan berulang ditolak dan dikembalikan ke pengaju untuk direvisi.');
+      setReason('');
+      void qc.invalidateQueries({ queryKey: ['tasks'] });
+      void qc.invalidateQueries({ queryKey: ['templates'] });
+      void qc.invalidateQueries({ queryKey: ['dashboard'] });
+    },
+    onError: (err) => setFeedback((err as Error).message),
   });
 
   const decideMutation = useMutation({
@@ -105,7 +142,7 @@ export function TasksPage() {
         body: JSON.stringify({
           request_ids: requestIds,
           result: 'approve',
-          reason: reason || 'Persetujuan massal (F17)',
+          reason: reason || 'Persetujuan massal',
         }),
       }),
     onSuccess: (res) => {
@@ -122,6 +159,8 @@ export function TasksPage() {
 
   const actionItems = data?.action_items ?? [];
   const ccItems = data?.cc_items ?? [];
+  const templateItems = data?.template_items ?? [];
+  const totalActionCount = actionItems.length + templateItems.length;
   const visibleItems = tab === 'action' ? actionItems : ccItems;
 
   function openTechReview(task: TaskRow) {
@@ -158,7 +197,7 @@ export function TasksPage() {
               : 'border-transparent text-[#475D68]'
           }`}
         >
-          Perlu Tindakan ({actionItems.length})
+          Perlu Tindakan ({totalActionCount})
         </button>
         <button
           type="button"
@@ -194,7 +233,7 @@ export function TasksPage() {
           {selectedIds.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#DCF5F0]/50 p-2.5 text-xs">
               <span className="font-medium text-[#00564F]">
-                {selectedIds.length} pengajuan dipilih untuk persetujuan massal (F17)
+                {selectedIds.length} pengajuan dipilih untuk persetujuan massal
               </span>
               <button
                 type="button"
@@ -228,11 +267,75 @@ export function TasksPage() {
         </p>
       )}
 
-      {data && visibleItems.length === 0 && (
+      {data && visibleItems.length === 0 && (tab === 'cc' || templateItems.length === 0) && (
         <div className="rounded-xl border border-[#D9E2E5] bg-white p-6 text-center text-sm text-[#475D68]">
           {tab === 'action'
             ? 'Tidak ada tugas aktif yang menunggu tindakan Anda saat ini.'
             : 'Tidak ada pengajuan tembusan (CC) saat ini.'}
+        </div>
+      )}
+
+      {tab === 'action' && templateItems.length > 0 && (
+        <div className="space-y-3">
+          {templateItems.map((tpl) => (
+            <div
+              key={`tpl-${tpl.id}`}
+              className="rounded-xl border border-[#B8DFD8] bg-white p-4 space-y-2.5"
+            >
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded bg-[#DCF5F0] px-2 py-0.5 text-xs font-semibold text-[#00564F]">
+                      Pengesahan Berulang
+                    </span>
+                    <span className="font-semibold text-[#172D36]">{tpl.title}</span>
+                    <span className="rounded bg-[#F4F7F8] px-2 py-0.5 text-xs font-medium text-[#475D68]">
+                      v{tpl.version}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-[#475D68]">
+                    Pengaju: <strong>{tpl.owner_name}</strong> •{' '}
+                    {REQUEST_KIND_LABELS[tpl.kind] ?? tpl.kind} •{' '}
+                    <strong>{formatRecurringSchedule(tpl)}</strong>
+                  </p>
+                  {tpl.reason && (
+                    <p className="mt-0.5 text-xs text-[#475D68]">Keterangan: {tpl.reason}</p>
+                  )}
+                  <p className="tabular-nums mt-1 text-sm font-semibold text-[#172D36]">
+                    {formatRupiah(tpl.total_rp)}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#475D68]">
+                    Tinjauan individual wajib (tidak termasuk persetujuan massal).
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={approveTemplateMutation.isPending || rejectTemplateMutation.isPending}
+                    onClick={() => approveTemplateMutation.mutate(tpl.id)}
+                    className="min-h-11 rounded-lg bg-[#00645C] px-3.5 text-sm font-medium text-white hover:bg-[#004D47] disabled:opacity-50"
+                  >
+                    Sahkan
+                  </button>
+                  <button
+                    type="button"
+                    disabled={approveTemplateMutation.isPending || rejectTemplateMutation.isPending}
+                    onClick={() => {
+                      if (!reason.trim()) {
+                        setFeedback('Isi catatan/alasan penolakan terlebih dahulu pada kolom di atas.');
+                        return;
+                      }
+                      rejectTemplateMutation.mutate({ templateId: tpl.id, reason: reason.trim() });
+                    }}
+                    className="min-h-11 rounded-lg border border-[#96252A] px-3.5 text-sm font-medium text-[#96252A] hover:bg-red-50 disabled:opacity-50"
+                  >
+                    Tolak
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
       )}
 
@@ -304,7 +407,7 @@ export function TasksPage() {
                     }
                     className="min-h-11 rounded-lg bg-[#00645C] px-4 text-sm font-medium text-white hover:bg-[#004D47]"
                   >
-                    {editingTechId === task.request_id ? 'Tutup Form Teknis' : 'Periksa Teknis (F02)'}
+                    {editingTechId === task.request_id ? 'Tutup Form Teknis' : 'Periksa Teknis'}
                   </button>
                 )}
 

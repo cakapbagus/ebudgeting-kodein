@@ -17,6 +17,7 @@ import { NotificationsPage } from '../pages/NotificationsPage';
 import { PaymentsPage } from '../pages/PaymentsPage';
 import { ReceiptsPage } from '../pages/ReceiptsPage';
 import { ReconciliationPage } from '../pages/ReconciliationPage';
+import { RecurringRequestsPage } from '../pages/RecurringRequestsPage';
 import { ReportsPage } from '../pages/ReportsPage';
 import { RequestDetailPage } from '../pages/RequestDetailPage';
 import { RequestsPage } from '../pages/RequestsPage';
@@ -54,6 +55,14 @@ const NAV_ITEMS = [
       hasRolePermission(r, 'request.funds.create') ||
       hasRolePermission(r, 'request.capex.create') ||
       hasRolePermission(r, 'budget.increase.request'),
+  },
+  {
+    path: '/pengajuan-berulang',
+    label: 'Pengajuan berulang',
+    check: (r: RoleCode) =>
+      hasRolePermission(r, 'request.goods.create') ||
+      hasRolePermission(r, 'request.funds.create') ||
+      hasRolePermission(r, 'request.capex.create'),
   },
   {
     path: '/penerimaan',
@@ -202,6 +211,7 @@ function AppShell({
 
   const visibleNav = NAV_ITEMS.filter((item) => item.check(role));
   const canCreateRequest = visibleNav.some((item) => item.path === '/pengajuan');
+  const canCreateRecurring = visibleNav.some((item) => item.path === '/pengajuan-berulang');
   const canViewNotifications = visibleNav.some((item) => item.path === '/notifikasi');
   const mobileNavColsClass =
     canCreateRequest && canViewNotifications
@@ -401,6 +411,14 @@ function AppShell({
               element={
                 <GuardedRoute allowed={canCreateRequest}>
                   <RequestsPage />
+                </GuardedRoute>
+              }
+            />
+            <Route
+              path="/pengajuan-berulang"
+              element={
+                <GuardedRoute allowed={canCreateRecurring}>
+                  <RecurringRequestsPage />
                 </GuardedRoute>
               }
             />

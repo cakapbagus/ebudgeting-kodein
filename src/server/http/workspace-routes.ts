@@ -16,7 +16,13 @@ import type { AccountKind, FinanceService } from '../modules/finance.js';
 import type { InventoryRefundService } from '../modules/inventory-refund.js';
 import type { NotificationService } from '../modules/notifications.js';
 import type { ReconciliationService } from '../modules/reconciliation.js';
-import type { RequestRecord, RequestService } from '../modules/requests.js';
+import {
+  isRequestUnprocessed,
+  type RequestRecord,
+  type RequestService,
+  type RequestTemplate,
+  type TemplateTriggerMode,
+} from '../modules/requests.js';
 
 export interface WorkspaceServices {
   store: AccessStore;
@@ -56,6 +62,7 @@ function serializeRequest(r: RequestRecord, attachments?: AttachmentService, fin
     urgent: r.urgent,
     urgency_reason: r.urgencyReason ?? null,
     status: r.status,
+    is_unprocessed: isRequestUnprocessed(r),
     revision: r.revision,
     total_rp: Number(r.totalRp),
     lpj_due_on: r.lpjDueOn ?? null,
@@ -136,8 +143,48 @@ function serializeRequest(r: RequestRecord, attachments?: AttachmentService, fin
   };
 }
 
+function serializeTemplate(t: RequestTemplate, requests: RequestService, store: AccessStore) {
+  const owner = store.users.get(t.ownerId);
+  return {
+    id: t.id,
+    owner_id: t.ownerId,
+    owner_name: owner?.displayName ?? t.ownerId,
+    kind: t.kind,
+    title: t.title,
+    reason: t.reason ?? null,
+    frequency: t.frequency,
+    trigger_mode: t.triggerMode ?? 'manual',
+    schedule_day_of_week: t.scheduleDayOfWeek ?? null,
+    schedule_day_of_month: t.scheduleDayOfMonth ?? null,
+    active: t.active ?? true,
+    favorite: t.favorite,
+    approved: t.approved,
+    approval_status: requests.getTemplateApprovalStatus(t),
+    approver_role: requests.getTemplateApproverRole(t),
+    approved_by: t.approvedBy ?? null,
+    approved_at: t.approvedAt ?? null,
+    rejection_reason: t.rejectionReason ?? null,
+    rejected_at: t.rejectedAt ?? null,
+    last_run_ymd: t.lastRunYmd ?? null,
+    version: t.version,
+    total_rp: Number(t.totalRp),
+    bank_account_id: t.bankAccountId ?? null,
+    manual_bank_account: t.manualBankAccount ?? null,
+    created_at: t.createdAt,
+    updated_at: t.updatedAt ?? t.createdAt,
+    lines: t.lines.map((l) => ({
+      description: l.description,
+      requested_qty: l.requestedQty,
+      unit_price_rp: Number(l.unitPriceRp),
+      target_location_id: l.targetLocationId ?? null,
+      vendor_id: l.vendorId ?? null,
+    })),
+  };
+}
+
 function canViewRequest(actor: ActorContext, req: RequestRecord, requests: RequestService, store: AccessStore): boolean {
   if (req.applicantId === actor.user.id) return true;
+  if (req.status === 'draft') return false;
   if (
     hasRolePermission(actor.activeRole, 'budget.read') ||
     hasRolePermission(actor.activeRole, 'goods.technical.review') ||
@@ -174,11 +221,11 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
       const req = requests.requests.get(pay.requestId);
       if (!req) continue;
       if (pay.state === 'waiting_budget') {
-        requests.syncStatus(req.id, 'waiting_budget', actorId, 'Pagu bulan berjalan tidak mencukupi (D10)');
+        requests.syncStatus(req.id, 'waiting_budget', actorId, 'Pagu bulan berjalan tidak mencukupi');
       } else if (pay.state === 'waiting_cash') {
         requests.syncStatus(req.id, 'waiting_cash', actorId, 'Saldo rekening sumber kurang; menunggu transfer kas');
       } else if (pay.state === 'ready' && ['approved', 'waiting_budget', 'waiting_cash'].includes(req.status)) {
-        requests.syncStatus(req.id, 'ready', actorId, 'Pagu & saldo siap; dicadangkan untuk eksekusi (D2)');
+        requests.syncStatus(req.id, 'ready', actorId, 'Pagu & saldo siap; dicadangkan untuk eksekusi');
       }
     }
   }
@@ -189,6 +236,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     const allRequests = [...requests.requests.values()].filter((r) => !r.deletedAt);
     const myRequests = allRequests.filter((r) => r.applicantId === actor.user.id);
     const { actionTasks, ccTasks } = requests.getOpenTasksForActor(actor, store);
+    const pendingTemplates = requests.getPendingTemplateApprovalsForActor(actor);
     const unreadNotifs = notifications.inbox.filter(
       (n) => n.userId === actor.user.id && !n.read,
     ).length;
@@ -200,7 +248,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     return c.json({
       active_role: actor.activeRole,
       counts: {
-        open_tasks: actionTasks.length,
+        open_tasks: actionTasks.length + pendingTemplates.length,
         cc_tasks: ccTasks.length,
         my_requests_active: myRequests.filter(
           (r) => !['completed', 'rejected', 'cancelled'].includes(r.status),
@@ -258,10 +306,14 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
 
     const actionItems = actionTasks.map((x) => serializeTask(x.task, x.request, x.delegatedFromId));
     const ccItems = ccTasks.map((x) => serializeTask(x.task, x.request));
+    const templateItems = requests
+      .getPendingTemplateApprovalsForActor(actor)
+      .map((t) => serializeTemplate(t, requests, store));
     return c.json({
       items: [...actionItems, ...ccItems],
       action_items: actionItems,
       cc_items: ccItems,
+      template_items: templateItems,
     });
   });
 
@@ -370,7 +422,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
           reason: res.request.reason ?? 'Penambahan anggaran disetujui Yayasan',
           businessOn: todayWibYmd(),
         });
-        requests.syncStatus(res.request.id, 'completed', actor.user.id, 'Pagu periode berjalan ditambah (F06)');
+        requests.syncStatus(res.request.id, 'completed', actor.user.id, 'Pagu periode berjalan ditambah');
         syncPaymentsToRequests(actor.user.id);
       } else {
         const evalRes = finance.evaluateApprovedRequest({
@@ -411,11 +463,11 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     return c.json({ request: serializeRequest(res.request, attachments, finance) });
   });
 
-  // 3. Requests (Pengajuan)
+  // 3. Requests (Pengajuan Saya — ketat hanya milik akun sendiri)
   router.get('/pengajuan', (c) => {
     const actor = c.get('actor');
     const list = [...requests.requests.values()]
-      .filter((r) => !r.deletedAt && canViewRequest(actor, r, requests, store))
+      .filter((r) => !r.deletedAt && r.applicantId === actor.user.id)
       .reverse()
       .map((r) => serializeRequest(r, attachments, finance));
     return c.json({ items: list });
@@ -579,6 +631,8 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
       manual_bank_account?: string;
       activity_end_ymd?: string;
       is_micro_emergency?: boolean;
+      budget_cause?: string;
+      budget_allocation?: string;
       attachment_ids?: string[];
       lines?: Array<{
         description: string;
@@ -603,6 +657,8 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
       manualBankAccount: body.manual_bank_account,
       activityEndYmd: body.activity_end_ymd,
       isMicroEmergency: body.is_micro_emergency,
+      budgetCause: body.budget_cause,
+      budgetAllocation: body.budget_allocation,
       attachmentIds: body.attachment_ids,
       lines: body.lines?.map((l) => ({
         description: l.description.trim(),
@@ -684,7 +740,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     const body = (await c.req.json().catch(() => null)) as { reason?: string } | null;
     if (!body?.reason?.trim()) {
       return c.json(
-        { code: 'VALIDATION_ERROR', message: 'Alasan pembatalan wajib diisi (D9).', request_id: reqId },
+        { code: 'VALIDATION_ERROR', message: 'Alasan pembatalan wajib diisi.', request_id: reqId },
         422,
       );
     }
@@ -919,7 +975,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
       return c.json(
         {
           code: 'PROOF_REQUIRED',
-          message: 'Nota pembelian dan foto barang wajib diunggah sebelum konfirmasi penerimaan (F02).',
+          message: 'Nota pembelian dan foto barang wajib diunggah sebelum konfirmasi penerimaan.',
           request_id: reqId,
         },
         422,
@@ -941,7 +997,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     const pay = finance.payments.get(body.payment_id);
     if (pay) {
       const nextStatus = res.refund && res.refund.expectedRp > 0n ? 'partial' : 'completed';
-      requests.syncStatus(pay.requestId, nextStatus, actor.user.id, 'Konfirmasi penerimaan barang (F02/F13)');
+      requests.syncStatus(pay.requestId, nextStatus, actor.user.id, 'Konfirmasi penerimaan barang');
     }
     return c.json({
       ok: true,
@@ -1280,7 +1336,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
       return c.json(
         {
           code: 'FORBIDDEN',
-          message: 'Transaksi pribadi Finance wajib dieksekusi oleh petugas Finance lain karena tersedia lebih dari satu Finance (D19).',
+          message: 'Transaksi pribadi Finance wajib dieksekusi oleh petugas Finance lain karena tersedia lebih dari satu Finance.',
           request_id: reqId,
         },
         403,
@@ -1297,7 +1353,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
       return c.json(
         {
           code: 'PROOF_REQUIRED',
-          message: 'Bukti transfer atau nota pembelian wajib diunggah sebelum menyelesaikan pembayaran (F02/F15).',
+          message: 'Bukti transfer atau nota pembelian wajib diunggah sebelum menyelesaikan pembayaran.',
           request_id: reqId,
         },
         422,
@@ -1327,7 +1383,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
       } else if (req.kind === 'goods' || req.kind === 'capex_goods' || req.kind === 'capex_service') {
         requests.syncStatus(req.id, 'awaiting_receipt', actor.user.id, 'Pembayaran selesai; menunggu konfirmasi penerimaan/audit fisik');
       } else if (payment.isPersonalFinance && req.applicantId === actor.user.id && !payment.personalVerifiedBy) {
-        requests.syncStatus(req.id, 'reconciling', actor.user.id, 'Menunggu verifikasi bukti reimburse pribadi oleh approver (D19)');
+        requests.syncStatus(req.id, 'reconciling', actor.user.id, 'Menunggu verifikasi bukti reimburse pribadi oleh approver');
       } else {
         requests.syncStatus(req.id, 'completed', actor.user.id, 'Pembayaran selesai');
       }
@@ -1349,7 +1405,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     } | null;
     if (!body?.new_total_rp || !body.reason?.trim()) {
       return c.json(
-        { code: 'VALIDATION_ERROR', message: 'Nominal baru dan alasan kenaikan harga wajib diisi (D8).', request_id: reqId },
+        { code: 'VALIDATION_ERROR', message: 'Nominal baru dan alasan kenaikan harga wajib diisi.', request_id: reqId },
         422,
       );
     }
@@ -1381,7 +1437,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
         res.payment.requestId,
         'completed',
         actor.user.id,
-        'Bukti reimburse pribadi Finance tunggal diverifikasi approver (D19)',
+        'Bukti reimburse pribadi Finance tunggal diverifikasi approver',
       );
       return c.json({ ok: true });
     },
@@ -1879,7 +1935,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
         results.push({
           request_id: targetId,
           ok: false,
-          error: 'Pengajuan ini wajib ditinjau secara individual (F17).',
+          error: 'Pengajuan ini wajib ditinjau secara individual.',
         });
         continue;
       }
@@ -1904,26 +1960,11 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
   });
 
   router.get('/templat', (c) => {
-    const items = [...requests.templates.values()].map((t) => ({
-      id: t.id,
-      owner_id: t.ownerId,
-      kind: t.kind,
-      title: t.title,
-      frequency: t.frequency,
-      favorite: t.favorite,
-      approved: t.approved,
-      version: t.version,
-      total_rp: Number(t.totalRp),
-      bank_account_id: t.bankAccountId ?? null,
-      manual_bank_account: t.manualBankAccount ?? null,
-      lines: t.lines.map((l) => ({
-        description: l.description,
-        requested_qty: l.requestedQty,
-        unit_price_rp: Number(l.unitPriceRp),
-        target_location_id: l.targetLocationId ?? null,
-        vendor_id: l.vendorId ?? null,
-      })),
-    }));
+    const actor = c.get('actor');
+    const items = [...requests.templates.values()]
+      .filter((t) => !t.deletedAt && t.ownerId === actor.user.id)
+      .sort((a, b) => Number(b.favorite) - Number(a.favorite))
+      .map((t) => serializeTemplate(t, requests, store));
     return c.json({ items });
   });
 
@@ -1933,7 +1974,12 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     const body = (await c.req.json().catch(() => null)) as {
       kind?: RequestKind;
       title?: string;
+      reason?: string;
       frequency?: 'once' | 'weekly' | 'monthly';
+      trigger_mode?: TemplateTriggerMode;
+      schedule_day_of_week?: number;
+      schedule_day_of_month?: number;
+      active?: boolean;
       favorite?: boolean;
       bank_account_id?: string;
       manual_bank_account?: string;
@@ -1951,10 +1997,15 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
         422,
       );
     }
-    const tpl = requests.saveTemplate(actor, {
+    const res = requests.saveTemplate(actor, {
       kind: body.kind,
       title: body.title,
+      reason: body.reason,
       frequency: body.frequency,
+      triggerMode: body.trigger_mode,
+      scheduleDayOfWeek: body.schedule_day_of_week,
+      scheduleDayOfMonth: body.schedule_day_of_month,
+      active: body.active,
       favorite: body.favorite,
       bankAccountId: body.bank_account_id?.trim() || undefined,
       manualBankAccount: body.manual_bank_account?.trim() || undefined,
@@ -1966,29 +2017,186 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
         vendorId: l.vendor_id?.trim() || undefined,
       })),
     });
-    return c.json({ template: { id: tpl.id, title: tpl.title, approved: tpl.approved } }, 201);
+    if (res.error || !res.template) {
+      return c.json(
+        { code: res.forbidden ? 'FORBIDDEN' : 'VALIDATION_ERROR', message: res.error ?? 'Gagal menyimpan templat.', request_id: reqId },
+        res.forbidden ? 403 : 422,
+      );
+    }
+    return c.json({ template: serializeTemplate(res.template, requests, store) }, 201);
+  });
+
+  router.patch('/templat/:id', async (c) => {
+    const actor = c.get('actor');
+    const reqId = c.res.headers.get('X-Request-Id') ?? '';
+    const body = (await c.req.json().catch(() => null)) as {
+      title?: string;
+      reason?: string;
+      frequency?: 'weekly' | 'monthly';
+      trigger_mode?: TemplateTriggerMode;
+      schedule_day_of_week?: number;
+      schedule_day_of_month?: number;
+      active?: boolean;
+      bank_account_id?: string;
+      manual_bank_account?: string;
+      lines?: Array<{
+        description: string;
+        requested_qty: number;
+        unit_price_rp: number;
+        target_location_id?: string;
+        vendor_id?: string;
+      }>;
+    } | null;
+    if (!body) {
+      return c.json({ code: 'VALIDATION_ERROR', message: 'Data perubahan tidak valid.', request_id: reqId }, 422);
+    }
+    const res = requests.updateTemplate(actor, c.req.param('id') ?? '', {
+      title: body.title,
+      reason: body.reason,
+      frequency: body.frequency,
+      triggerMode: body.trigger_mode,
+      scheduleDayOfWeek: body.schedule_day_of_week,
+      scheduleDayOfMonth: body.schedule_day_of_month,
+      active: body.active,
+      bankAccountId: body.bank_account_id,
+      manualBankAccount: body.manual_bank_account,
+      lines: body.lines?.map((l) => ({
+        description: l.description.trim(),
+        requestedQty: Math.max(1, Number(l.requested_qty) || 1),
+        unitPriceRp: BigInt(Math.max(0, Math.round(Number(l.unit_price_rp) || 0))),
+        targetLocationId: l.target_location_id?.trim() || undefined,
+        vendorId: l.vendor_id?.trim() || undefined,
+      })),
+    });
+    if (res.error || !res.template) {
+      const status = res.forbidden ? 403 : res.error?.includes('tidak ditemukan') ? 404 : 422;
+      return c.json(
+        { code: res.forbidden ? 'FORBIDDEN' : status === 404 ? 'NOT_FOUND' : 'VALIDATION_ERROR', message: res.error ?? 'Gagal memperbarui templat.', request_id: reqId },
+        status,
+      );
+    }
+    return c.json({ template: serializeTemplate(res.template, requests, store) });
   });
 
   router.post(
     '/templat/:id/sahkan',
     requirePermission(store, 'approval.automation.configure'),
     (c) => {
+      const actor = c.get('actor');
       const reqId = c.res.headers.get('X-Request-Id') ?? '';
-      const res = requests.approveTemplate(c.req.param('id') ?? '');
+      const res = requests.approveTemplate(actor, c.req.param('id') ?? '');
       if (res.error || !res.template) {
-        return c.json({ code: 'NOT_FOUND', message: res.error ?? 'Templat tidak ditemukan.', request_id: reqId }, 404);
+        return c.json(
+          { code: res.forbidden ? 'FORBIDDEN' : 'NOT_FOUND', message: res.error ?? 'Templat tidak ditemukan.', request_id: reqId },
+          res.forbidden ? 403 : 404,
+        );
       }
-      return c.json({ template: { id: res.template.id, approved: res.template.approved, version: res.template.version } });
+      store.forensicAudit.append({
+        actorId: actor.user.id,
+        actorUsername: actor.user.username ?? actor.user.displayName,
+        actorRole: actor.activeRole,
+        action: 'template.approve',
+        targetId: res.template.id,
+        outcome: 'success',
+        afterSummary: { version: res.template.version, approved: true },
+      });
+      return c.json({ template: serializeTemplate(res.template, requests, store) });
     },
   );
 
-  router.post('/templat/:id/favorit', (c) => {
+  router.post(
+    '/templat/:id/tolak',
+    requirePermission(store, 'approval.automation.configure'),
+    async (c) => {
+      const actor = c.get('actor');
+      const reqId = c.res.headers.get('X-Request-Id') ?? '';
+      const body = (await c.req.json().catch(() => null)) as { reason?: string } | null;
+      if (!body?.reason?.trim()) {
+        return c.json(
+          { code: 'VALIDATION_ERROR', message: 'Alasan penolakan wajib diisi.', request_id: reqId },
+          422,
+        );
+      }
+      const res = requests.rejectTemplate(actor, c.req.param('id') ?? '', body.reason);
+      if (res.error || !res.template) {
+        return c.json(
+          { code: res.forbidden ? 'FORBIDDEN' : 'NOT_FOUND', message: res.error ?? 'Templat tidak ditemukan.', request_id: reqId },
+          res.forbidden ? 403 : 404,
+        );
+      }
+      store.forensicAudit.append({
+        actorId: actor.user.id,
+        actorUsername: actor.user.username ?? actor.user.displayName,
+        actorRole: actor.activeRole,
+        action: 'template.reject',
+        targetId: res.template.id,
+        outcome: 'success',
+        afterSummary: { reason: res.template.rejectionReason },
+      });
+      return c.json({ template: serializeTemplate(res.template, requests, store) });
+    },
+  );
+
+  router.post('/templat/:id/ajukan', async (c) => {
+    const actor = c.get('actor');
     const reqId = c.res.headers.get('X-Request-Id') ?? '';
-    const res = requests.toggleFavoriteTemplate(c.req.param('id') ?? '');
+    const body = (await c.req.json().catch(() => ({}))) as { attachment_ids?: string[] } | null;
+    const monthStart = currentWibMonthStart();
+    const res = requests.submitFromTemplate(actor, c.req.param('id') ?? '', {
+      availableBudgetRp: finance.getAvailableBudget(monthStart),
+      attachmentIds: Array.isArray(body?.attachment_ids) ? body.attachment_ids : undefined,
+    });
+    if (res.error || !res.request) {
+      const status = res.forbidden ? 403 : res.error?.includes('tidak ditemukan') ? 404 : 422;
+      return c.json(
+        { code: res.forbidden ? 'FORBIDDEN' : status === 404 ? 'NOT_FOUND' : 'VALIDATION_ERROR', message: res.error ?? 'Gagal mengajukan dari templat.', request_id: reqId },
+        status,
+      );
+    }
+    if (res.request.status === 'approved') {
+      finance.evaluateApprovedRequest({
+        requestId: res.request.id,
+        kind: res.request.kind,
+        approvedRp: res.request.totalRp,
+        currentMonthStart: monthStart,
+        isPersonalFinance: res.request.isPersonalFinance,
+      });
+      syncPaymentsToRequests(actor.user.id);
+    }
+    notifications.enqueueNewSubmission({
+      eventId: crypto.randomUUID(),
+      requestId: res.request.id,
+      requestNumber: res.request.number ?? res.request.id.slice(0, 8),
+      groupChannelId: 'default-group',
+      appUrl: '',
+    });
+    return c.json({ request: serializeRequest(res.request, attachments, finance) }, 201);
+  });
+
+  router.post('/templat/:id/favorit', (c) => {
+    const actor = c.get('actor');
+    const reqId = c.res.headers.get('X-Request-Id') ?? '';
+    const res = requests.toggleFavoriteTemplate(actor, c.req.param('id') ?? '');
     if (res.error || !res.template) {
-      return c.json({ code: 'NOT_FOUND', message: res.error ?? 'Templat tidak ditemukan.', request_id: reqId }, 404);
+      return c.json(
+        { code: res.forbidden ? 'FORBIDDEN' : 'NOT_FOUND', message: res.error ?? 'Templat tidak ditemukan.', request_id: reqId },
+        res.forbidden ? 403 : 404,
+      );
     }
     return c.json({ template: { id: res.template.id, favorite: res.template.favorite } });
+  });
+
+  router.delete('/templat/:id', (c) => {
+    const actor = c.get('actor');
+    const reqId = c.res.headers.get('X-Request-Id') ?? '';
+    const res = requests.deleteTemplate(actor, c.req.param('id') ?? '');
+    if (res.error) {
+      return c.json(
+        { code: res.forbidden ? 'FORBIDDEN' : 'NOT_FOUND', message: res.error, request_id: reqId },
+        res.forbidden ? 403 : 404,
+      );
+    }
+    return c.json({ ok: true });
   });
 
   router.post('/pengajuan/:id/duplikasi', (c) => {

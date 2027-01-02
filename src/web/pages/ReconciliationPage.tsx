@@ -52,7 +52,7 @@ export function ReconciliationPage() {
         }),
       }),
     onSuccess: () => {
-      setFeedback('Jurnal berhasil dicatat (D17).');
+      setFeedback('Jurnal berhasil dicatat.');
       setJReason('');
       setJAmount('');
       void qc.invalidateQueries({ queryKey: ['reconciliation'] });
@@ -146,7 +146,7 @@ export function ReconciliationPage() {
 
           <section className="rounded-xl border border-[#D9E2E5] bg-white p-4 sm:p-5 space-y-3">
             <h2 className="text-base font-semibold text-[#172D36]">
-              Catat Jurnal / Jurnal Koreksi Tertaut (D17)
+              Catat Jurnal / Jurnal Koreksi Tertaut
             </h2>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 text-xs">
               <input
@@ -162,7 +162,7 @@ export function ReconciliationPage() {
                 className="min-h-10 rounded-lg border border-[#667D87] bg-white px-3 text-sm"
               >
                 <option value="standard">Jurnal Standar</option>
-                <option value="correction">Jurnal Koreksi Tertaut (D17)</option>
+                <option value="correction">Jurnal Koreksi Tertaut</option>
               </select>
               {jKind === 'correction' && (
                 <select
@@ -205,7 +205,7 @@ export function ReconciliationPage() {
               type="text"
               value={jReason}
               onChange={(e) => setJReason(e.target.value)}
-              placeholder="Alasan / keterangan jurnal (wajib untuk koreksi D17)"
+              placeholder="Alasan / keterangan jurnal (wajib untuk koreksi)"
               className="min-h-10 w-full rounded-lg border border-[#667D87] px-3 text-sm"
             />
             <button
@@ -227,7 +227,7 @@ export function ReconciliationPage() {
                 {data.journals.map((j) => (
                   <li key={j.id} className="py-2.5">
                     <p className="font-medium text-[#172D36]">
-                      {j.id.slice(0, 8)} • {j.kind === 'correction' ? 'Koreksi D17' : 'Standar'} •{' '}
+                      {j.id.slice(0, 8)} • {j.kind === 'correction' ? 'Koreksi' : 'Standar'} •{' '}
                       {j.period_month_start} ({j.posted_on})
                     </p>
                     {j.reason && <p className="text-xs text-[#475D68]">{j.reason}</p>}

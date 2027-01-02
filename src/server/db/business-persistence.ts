@@ -799,9 +799,12 @@ export class PostgresBusinessPersistence {
         .onConflictDoUpdate({
           target: requestTemplates.id,
           set: {
+            title: tpl.title,
+            frequency: tpl.frequency,
             favorite: tpl.favorite,
             approved: tpl.approved,
             version: tpl.version,
+            totalRp: tpl.totalRp.toString(),
             payload,
             updatedAt: now,
           },

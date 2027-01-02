@@ -463,7 +463,7 @@ export class FinanceService {
     const actualRp = input.actualRp ?? payment.approvedRp;
     // D8: Harga aktual lebih mahal wajib persetujuan ulang
     if (actualRp > payment.approvedRp) {
-      return { error: 'Harga aktual melebihi nominal disetujui; wajib persetujuan ulang (D8).' };
+      return { error: 'Harga aktual melebihi nominal disetujui; wajib persetujuan ulang.' };
     }
 
     // Konversi cadangan menjadi realisasi satu kali; lepas selisih jika lebih murah (D8)
@@ -524,7 +524,7 @@ export class FinanceService {
     if (payment.executorId === verifierId) {
       return {
         error:
-          'Eksekutor Finance tunggal tidak boleh memverifikasi bukti reimburse pribadinya sendiri (D19).',
+          'Eksekutor Finance tunggal tidak boleh memverifikasi bukti reimburse pribadinya sendiri.',
       };
     }
     payment.personalVerifiedBy = verifierId;

@@ -100,7 +100,7 @@ export function InventoryPage({ role }: { role: RoleCode }) {
         }),
       }),
     onSuccess: () => {
-      setFeedback('Master barang & kode QR berhasil disimpan (F13).');
+      setFeedback('Master barang & kode QR berhasil disimpan.');
       setMCode('');
       setMName('');
       void qc.invalidateQueries({ queryKey: ['inventory'] });
@@ -115,7 +115,7 @@ export function InventoryPage({ role }: { role: RoleCode }) {
         body: JSON.stringify({ code: locCode, name: locName, kind: locKind }),
       }),
     onSuccess: () => {
-      setFeedback('Master gudang/ruang berhasil disimpan (F13).');
+      setFeedback('Master gudang/ruang berhasil disimpan.');
       setLocCode('');
       setLocName('');
       void qc.invalidateQueries({ queryKey: ['inventory'] });
@@ -135,7 +135,7 @@ export function InventoryPage({ role }: { role: RoleCode }) {
         }),
       }),
     onSuccess: () => {
-      setFeedback('Mutasi stok antarlokasi berhasil dicatat (F13).');
+      setFeedback('Mutasi stok antarlokasi berhasil dicatat.');
       setXferItem('');
       void qc.invalidateQueries({ queryKey: ['inventory'] });
     },
@@ -147,7 +147,7 @@ export function InventoryPage({ role }: { role: RoleCode }) {
       <header className="border-b border-[#D9E2E5] pb-4">
         <h1 className="text-2xl font-semibold text-[#172D36]">Inventori & Aset</h1>
         <p className="mt-1 text-sm text-[#475D68]">
-          Kelola master barang/aset, gudang/ruang, peringatan stok minimum, mutasi antarlokasi, dan opname (F13).
+          Kelola master barang/aset, gudang/ruang, peringatan stok minimum, mutasi antarlokasi, dan opname.
         </p>
       </header>
 

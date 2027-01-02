@@ -152,10 +152,10 @@ export class ReconciliationService {
     }
     if (input.kind === 'correction') {
       if (!input.correctsId || !this.journals.has(input.correctsId)) {
-        return { error: 'Jurnal koreksi wajib merujuk jurnal asal yang sah (D17).' };
+        return { error: 'Jurnal koreksi wajib merujuk jurnal asal yang sah.' };
       }
       if (!input.reason?.trim()) {
-        return { error: 'Alasan koreksi wajib diisi (D17).' };
+        return { error: 'Alasan koreksi wajib diisi.' };
       }
     }
 

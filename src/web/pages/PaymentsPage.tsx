@@ -74,7 +74,7 @@ export function PaymentsPage() {
         body: JSON.stringify({ actual_rp: vars.actualRp, proof_id: vars.proofId }),
       }),
     onSuccess: () => {
-      setFeedback('Pembayaran selesai dibayar dan realisasi tercatat (D2/D8).');
+      setFeedback('Pembayaran selesai dibayar dan realisasi tercatat.');
       void qc.invalidateQueries({ queryKey: ['payments'] });
       void qc.invalidateQueries({ queryKey: ['budget'] });
     },
@@ -99,7 +99,7 @@ export function PaymentsPage() {
     mutationFn: (paymentId: string) =>
       apiJson(`/api/app/pembayaran/${paymentId}/verifikasi-pribadi`, { method: 'POST' }),
     onSuccess: () => {
-      setFeedback('Bukti reimburse pribadi Finance tunggal berhasil diverifikasi (D19).');
+      setFeedback('Bukti reimburse pribadi Finance tunggal berhasil diverifikasi.');
       void qc.invalidateQueries({ queryKey: ['payments'] });
     },
     onError: (err) => setFeedback((err as Error).message),
@@ -219,7 +219,7 @@ export function PaymentsPage() {
                             onClick={() => verifyPersonalMutation.mutate(p.id)}
                             className="min-h-10 rounded-lg bg-amber-700 px-3.5 text-xs font-medium text-white hover:opacity-90"
                           >
-                            Verifikasi Bukti Pribadi (Approver D19)
+                            Verifikasi Bukti Pribadi (Approver)
                           </button>
                         )}
                       </div>

@@ -174,7 +174,14 @@ export function createApp(deps?: AppDependencies) {
     }),
   );
   app.route('/v1', createV1Routes(apiKeyManager, { requests, finance, inventory, reconciliation }).router);
-  app.route('/internal', createInternalRoutes(notifications));
+  app.route(
+    '/internal',
+    createInternalRoutes(notifications, undefined, {
+      store: accessStore,
+      requests,
+      finance,
+    }),
+  );
 
   app.notFound((c) => {
     const requestId = c.res.headers.get('X-Request-Id') ?? crypto.randomUUID();

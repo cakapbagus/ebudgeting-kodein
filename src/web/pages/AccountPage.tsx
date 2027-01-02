@@ -556,7 +556,7 @@ export function AccountPage() {
       {hasRolePermission(profile.active_role as RoleCode, 'delegation.manage') && (
         <section className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-4">
           <div>
-            <h2 className="text-sm font-semibold text-[#172D36]">Delegasi Sementara Saat Cuti (D14)</h2>
+            <h2 className="text-sm font-semibold text-[#172D36]">Delegasi Sementara Saat Cuti</h2>
             <p className="text-xs text-[#52656D]">
               Tetapkan penerima berwenang, batas nominal, dan periode aktif. Hak berakhir otomatis saat periode selesai.
             </p>
@@ -715,10 +715,10 @@ export function AccountPage() {
       {autoAllowed && (
         <section className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-3">
           <h2 className="text-sm font-semibold text-[#172D36]">
-            Persetujuan Otomatis Pengajuan Berulang (F07/D5)
+            Persetujuan Otomatis Pengajuan Berulang
           </h2>
           <p className="text-xs text-[#52656D]">
-            Hanya berlaku untuk templat berulang yang sudah disahkan, nominal/rekening tidak berubah, pagu cukup, dan lolos pemeriksaan anti-splitting 7 hari.
+            Hanya berlaku untuk pengajuan berulang yang sudah disahkan, nominal/rekening tidak berubah, pagu cukup, dan lolos pemeriksaan anti-splitting 7 hari.
           </p>
           {autoMsg && <p className="text-xs text-emerald-800">{autoMsg}</p>}
           <div className="space-y-2 text-sm">
@@ -737,7 +737,7 @@ export function AccountPage() {
                     setAutoMsg('Pengaturan otomatisasi tahap teknis diperbarui.');
                   }}
                 />
-                Aktifkan pemeriksaan teknis otomatis untuk templat berulang
+                Aktifkan pemeriksaan teknis otomatis untuk pengajuan berulang
               </label>
             )}
             <label className="flex items-center gap-2">
@@ -761,7 +761,7 @@ export function AccountPage() {
       )}
 
       <section hidden={isSuperadmin} className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-3">
-        <h2 className="text-sm font-semibold text-[#172D36]">Notifikasi Discord DM (F11)</h2>
+        <h2 className="text-sm font-semibold text-[#172D36]">Notifikasi Discord</h2>
         <p className="text-xs text-[#52656D]">
           Tautkan Discord User ID Anda untuk menerima pemberitahuan status pengajuan satu arah lewat DM.
         </p>
@@ -810,7 +810,7 @@ export function AccountPage() {
       </section>
 
       <section hidden={isSuperadmin} className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-3">
-        <h2 className="text-sm font-semibold text-[#172D36]">Notifikasi Perangkat / Web Push (F10)</h2>
+        <h2 className="text-sm font-semibold text-[#172D36]">Notifikasi Perangkat / Web Push</h2>
         <p className="text-xs text-[#52656D]">
           Perangkat terdaftar: <strong>{pushCount}</strong>. Pada iPhone/iPad, tambahkan aplikasi ke Layar Utama terlebih dahulu lalu buka dari Layar Utama sebelum mengaktifkan notifikasi.
         </p>

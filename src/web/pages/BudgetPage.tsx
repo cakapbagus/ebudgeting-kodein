@@ -46,7 +46,7 @@ export function BudgetPage({ role }: { role: RoleCode }) {
         }),
       }),
     onSuccess: () => {
-      setFeedback(`Periode ${monthStart} berhasil dibuka dengan rollover + re-validasi (D7).`);
+      setFeedback(`Periode ${monthStart} berhasil dibuka dengan rollover + re-validasi.`);
       void qc.invalidateQueries({ queryKey: ['budget'] });
       void qc.invalidateQueries({ queryKey: ['dashboard'] });
     },
@@ -64,7 +64,7 @@ export function BudgetPage({ role }: { role: RoleCode }) {
         }),
       }),
     onSuccess: () => {
-      setFeedback('Penyesuaian pagu Yayasan berhasil dicatat ke buku anggaran & audit (F08).');
+      setFeedback('Penyesuaian pagu Yayasan berhasil dicatat ke buku anggaran & audit.');
       setAdjDelta('');
       setAdjReason('');
       void qc.invalidateQueries({ queryKey: ['budget'] });
@@ -87,7 +87,7 @@ export function BudgetPage({ role }: { role: RoleCode }) {
             to="/pengajuan"
             className="min-h-11 inline-flex items-center rounded-lg bg-[#00645C] px-4 text-sm font-medium text-white hover:bg-[#004D47]"
           >
-            Ajukan Tambah Anggaran (F06)
+            Ajukan Tambah Anggaran
           </Link>
         )}
       </header>
@@ -140,7 +140,7 @@ export function BudgetPage({ role }: { role: RoleCode }) {
       {canAdjust && data && data.periods.length > 0 && (
         <section className="rounded-xl border border-[#D9E2E5] bg-white p-4 sm:p-5 space-y-3">
           <h2 className="text-base font-semibold text-[#172D36]">
-            Penyesuaian Manual Pagu / Top-Up Yayasan (F08)
+            Penyesuaian Manual Pagu / Top-Up Yayasan
           </h2>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
             <select

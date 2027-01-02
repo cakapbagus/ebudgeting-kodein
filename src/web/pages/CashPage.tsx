@@ -59,7 +59,7 @@ export function CashPage() {
     onSuccess: (res) => {
       setFeedback(
         res.duplicate
-          ? 'File CSV mutasi ini sudah pernah diimpor sebelumnya (duplikat ditolak, F14).'
+          ? 'File CSV mutasi ini sudah pernah diimpor sebelumnya (duplikat ditolak).'
           : `Impor CSV berhasil: ${res.importedCount} baris (${res.matchedCount ?? 0} cocok, ${res.unmatchedCount ?? 0} belum cocok).`,
       );
       void qc.invalidateQueries({ queryKey: ['bank-mutations'] });
@@ -79,7 +79,7 @@ export function CashPage() {
         }),
       }),
     onSuccess: () => {
-      setFeedback('Transfer internal dua sisi berhasil dicatat (netral pagu, F02/F14).');
+      setFeedback('Transfer internal dua sisi berhasil dicatat (netral pagu).');
       setTxAmount('');
       setTxReason('');
       void qc.invalidateQueries({ queryKey: ['cash-accounts'] });
@@ -169,7 +169,7 @@ export function CashPage() {
       {data && (
         <section className="rounded-xl border border-[#D9E2E5] bg-white p-4 sm:p-5 space-y-3">
           <h2 className="text-base font-semibold text-[#172D36]">
-            Transfer Internal Dua Sisi (Netral Pagu — F02/F14)
+            Transfer Internal Dua Sisi (Netral Pagu)
           </h2>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
             <select
@@ -227,7 +227,7 @@ export function CashPage() {
 
       <section className="rounded-xl border border-[#D9E2E5] bg-white p-4 sm:p-5 space-y-3">
         <h2 className="text-base font-semibold text-[#172D36]">
-          Impor Mutasi Bank CSV & Pencocokan (F14)
+          Impor Mutasi Bank CSV & Pencocokan
         </h2>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-medium text-[#475D68]">

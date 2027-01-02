@@ -322,7 +322,7 @@ export class InventoryRefundService {
     if (receipt.submittedBy === input.verifierId) {
       return {
         creditedRp: 0n,
-        error: 'Pengembali dana tidak boleh memverifikasi refund miliknya sendiri (D19).',
+        error: 'Pengembali dana tidak boleh memverifikasi refund miliknya sendiri.',
       };
     }
 
@@ -360,7 +360,7 @@ export class InventoryRefundService {
       refId: receipt.id,
       reason:
         period.state === 'closed'
-          ? `Penyesuaian D17: Refund terverifikasi pada periode tertutup (${receipt.method})`
+          ? `Penyesuaian: Refund terverifikasi pada periode tertutup (${receipt.method})`
           : `Refund terverifikasi (${receipt.method})`,
     });
     return { creditedPeriod: refundMonthStart, creditedRp: receipt.amountRp };

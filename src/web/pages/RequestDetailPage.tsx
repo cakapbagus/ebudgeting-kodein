@@ -1,7 +1,13 @@
+import type { RoleCode } from '@shared/permissions';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AttachmentUploader, type UploadedAttachment } from '../components/AttachmentUploader';
+import {
+  DeleteRequestModal,
+  type EditableRequestData,
+  EditRequestModal,
+} from '../components/RequestActionModals';
 import { RequestRoadmap } from '../components/RequestRoadmap';
 import {
   apiJson,
@@ -10,17 +16,8 @@ import {
   REQUEST_STATUS_LABELS,
 } from '../lib/format';
 
-interface RequestDetail {
-  id: string;
-  number: string | null;
-  kind: string;
-  title: string;
-  reason: string | null;
-  status: string;
+interface RequestDetail extends EditableRequestData {
   revision: number;
-  total_rp: number;
-  urgent: boolean;
-  urgency_reason: string | null;
   full_stock_only: boolean;
   lpj_due_on: string | null;
   lpj_late_escalated: boolean;
@@ -35,16 +32,6 @@ interface RequestDetail {
     actor_role: string;
     reason: string | null;
     decided_at: string;
-  }>;
-  lines: Array<{
-    line_no: number;
-    description: string;
-    requested_qty: number;
-    allocated_qty: number;
-    buy_qty: number;
-    unit_price_rp: number;
-    subtotal_rp: number;
-    target_location_id: string | null;
   }>;
   status_events: Array<{
     seq: number;
@@ -66,6 +53,15 @@ export function RequestDetailPage() {
   const [lpjSurplus, setLpjSurplus] = useState('0');
   const [auditFiles, setAuditFiles] = useState<UploadedAttachment[]>([]);
   const [handoverFiles, setHandoverFiles] = useState<UploadedAttachment[]>([]);
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+
+  const { data: account } = useQuery({
+    queryKey: ['account-lite'],
+    queryFn: () => apiJson<{ id: string; active_role: RoleCode }>('/api/app/akun'),
+  });
+  const activeRole: RoleCode = account?.active_role ?? 'staff';
+  const currentUserId = account?.id ?? '';
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['request', id],
@@ -81,16 +77,6 @@ export function RequestDetailPage() {
     onSuccess: () => {
       setFeedback('Pengajuan berhasil dikirim.');
       void qc.invalidateQueries({ queryKey: ['request', id] });
-    },
-    onError: (err) => setFeedback((err as Error).message),
-  });
-
-  const deleteMutation = useMutation({
-    mutationFn: () => apiJson(`/api/app/pengajuan/${id}`, { method: 'DELETE' }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['requests'] });
-      void qc.invalidateQueries({ queryKey: ['dashboard'] });
-      navigate('/pengajuan');
     },
     onError: (err) => setFeedback((err as Error).message),
   });
@@ -170,7 +156,7 @@ export function RequestDetailPage() {
         body: JSON.stringify({ attachment_ids: handoverFiles.map((f) => f.id) }),
       }),
     onSuccess: () => {
-      setFeedback('Serah terima stok penuh selesai dan stok keluar tercatat (D12).');
+      setFeedback('Serah terima stok penuh selesai dan stok keluar tercatat.');
       setHandoverFiles([]);
       void qc.invalidateQueries({ queryKey: ['request', id] });
     },
@@ -231,20 +217,29 @@ export function RequestDetailPage() {
         </div>
         <div className="flex flex-wrap gap-2">
           {req.status === 'draft' && (
+            <button
+              type="button"
+              onClick={() => submitMutation.mutate()}
+              className="min-h-11 rounded-lg bg-[#00645C] px-4 text-sm font-medium text-white hover:bg-[#004D47]"
+            >
+              Kirim Sekarang
+            </button>
+          )}
+          {req.is_unprocessed && Boolean(currentUserId) && req.applicant_id === currentUserId && (
             <>
               <button
                 type="button"
-                onClick={() => submitMutation.mutate()}
-                className="min-h-11 rounded-lg bg-[#00645C] px-4 text-sm font-medium text-white hover:bg-[#004D47]"
+                onClick={() => setShowEditModal(true)}
+                className="min-h-11 rounded-lg border border-[#00645C] px-4 text-sm font-medium text-[#00645C] hover:bg-teal-50"
               >
-                Kirim Sekarang
+                Edit
               </button>
               <button
                 type="button"
-                onClick={() => deleteMutation.mutate()}
+                onClick={() => setShowDeleteModal(true)}
                 className="min-h-11 rounded-lg border border-[#96252A] px-4 text-sm font-medium text-[#96252A] hover:bg-red-50"
               >
-                Hapus Draf
+                Hapus
               </button>
             </>
           )}
@@ -316,7 +311,7 @@ export function RequestDetailPage() {
 
       {req.status === 'awaiting_report' && req.kind === 'advance' && (
         <section className="rounded-xl border border-[#D9E2E5] bg-white p-4 space-y-3">
-          <h2 className="text-sm font-semibold text-[#172D36]">Kirim Nota LPJ Uang Muka (F03)</h2>
+          <h2 className="text-sm font-semibold text-[#172D36]">Kirim Nota LPJ Uang Muka</h2>
           <AttachmentUploader
             category="lpj_note"
             requestId={req.id}
@@ -348,7 +343,7 @@ export function RequestDetailPage() {
       {req.status === 'awaiting_receipt' && req.full_stock_only && (
         <section className="rounded-xl border border-[#D9E2E5] bg-white p-4 space-y-3">
           <h2 className="text-sm font-semibold text-[#172D36]">
-            Konfirmasi Serah Terima Stok Penuh (F02/D12)
+            Konfirmasi Serah Terima Stok Penuh
           </h2>
           <AttachmentUploader
             category="handover_proof"
@@ -372,7 +367,7 @@ export function RequestDetailPage() {
         (req.kind === 'capex_goods' || req.kind === 'capex_service') && (
           <section className="rounded-xl border border-[#D9E2E5] bg-white p-4 space-y-3">
             <h2 className="text-sm font-semibold text-[#172D36]">
-              Audit Fisik Belanja Modal / CapEx (F04)
+              Audit Fisik Belanja Modal / CapEx
             </h2>
             <AttachmentUploader
               category={req.kind === 'capex_service' ? 'capex_bast' : 'capex_delivery_note'}
@@ -398,7 +393,7 @@ export function RequestDetailPage() {
 
       {!['cancelled', 'completed', 'rejected', 'paying', 'reconciling'].includes(req.status) && (
         <section className="rounded-xl border border-[#D9E2E5] bg-white p-4 space-y-2">
-          <h2 className="text-sm font-semibold text-[#172D36]">Pembatalan Sebelum Pembayaran (D9)</h2>
+          <h2 className="text-sm font-semibold text-[#172D36]">Pembatalan Sebelum Pembayaran</h2>
           <div className="flex flex-wrap gap-2">
             <input
               type="text"
@@ -485,6 +480,29 @@ export function RequestDetailPage() {
           ))}
         </ol>
       </section>
+
+      {showEditModal && (
+        <EditRequestModal
+          request={req}
+          activeRole={activeRole}
+          onClose={() => setShowEditModal(false)}
+          onSaved={() => {
+            setShowEditModal(false);
+            setFeedback('Pengajuan berhasil diperbarui.');
+          }}
+        />
+      )}
+
+      {showDeleteModal && (
+        <DeleteRequestModal
+          request={req}
+          onClose={() => setShowDeleteModal(false)}
+          onDeleted={() => {
+            setShowDeleteModal(false);
+            navigate('/pengajuan');
+          }}
+        />
+      )}
     </div>
   );
 }

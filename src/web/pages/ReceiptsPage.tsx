@@ -70,7 +70,7 @@ export function ReceiptsPage() {
         }),
       }),
     onSuccess: () => {
-      setFeedback('Penerimaan berhasil dicatat (F02/D11/D12).');
+      setFeedback('Penerimaan berhasil dicatat.');
       setItemId('');
       setProofFiles([]);
       void qc.invalidateQueries({ queryKey: ['receipts'] });
@@ -90,7 +90,7 @@ export function ReceiptsPage() {
         }),
       }),
     onSuccess: () => {
-      setFeedback('Bukti pengembalian dana berhasil dikirim untuk verifikasi (F05).');
+      setFeedback('Bukti pengembalian dana berhasil dikirim untuk verifikasi.');
       setRefundAmount('');
       setRefundRef('');
       void qc.invalidateQueries({ queryKey: ['receipts'] });
@@ -102,7 +102,7 @@ export function ReceiptsPage() {
     mutationFn: (receiptId: string) =>
       apiJson(`/api/app/refund/bukti/${receiptId}/verifikasi`, { method: 'POST' }),
     onSuccess: () => {
-      setFeedback('Refund terverifikasi dan pagu dipulihkan sesuai bulan pengembalian (D1/D11).');
+      setFeedback('Refund terverifikasi dan pagu dipulihkan sesuai bulan pengembalian.');
       void qc.invalidateQueries({ queryKey: ['receipts'] });
       void qc.invalidateQueries({ queryKey: ['budget'] });
     },
@@ -231,7 +231,7 @@ export function ReceiptsPage() {
                     </p>
                     <p className="text-xs text-[#475D68]">
                       Terverifikasi: {formatRupiah(r.verified_rp)} • Sisa: {formatRupiah(r.expected_rp)} •{' '}
-                      {r.is_budget_eligible ? 'Memulihkan pagu (D1)' : 'Netral pagu (CapEx/Internal)'}
+                      {r.is_budget_eligible ? 'Memulihkan pagu' : 'Netral pagu (CapEx/Internal)'}
                     </p>
                   </div>
                 </div>
