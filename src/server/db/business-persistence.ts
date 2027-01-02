@@ -102,7 +102,7 @@ export class PostgresBusinessPersistence {
 
   /**
    * Sinkronisasi per-request untuk lingkungan Serverless multi-instance (Vercel):
-   * - Request baca (GET) menunggu write aktif selesai, berbagi 1 hydrate paralel dari PostgreSQL,
+   * - Request baca (GET) menunggu write aktif selesai, berbagi 1 hydrate sekuensial dari PostgreSQL,
    *   lalu membaca state terbaru.
    * - Request tulis (POST/PATCH/PUT/DELETE) mengambil exclusive lock, hydrate state terbaru dari
    *   PostgreSQL sebelum mutasi, lalu persist ke PostgreSQL sebelum melepaskan lock.
@@ -185,49 +185,27 @@ export class PostgresBusinessPersistence {
   }
 
   private async hydrate(bundle: BusinessServicesBundle) {
-    const [
-      delRows,
-      reqRows,
-      taskRows,
-      accRows,
-      periodRows,
-      payRows,
-      balRows,
-      moveRows,
-      refRows,
-      refRecRows,
-      jRows,
-      cRows,
-      attRows,
-      notifRows,
-      tplRows,
-      autoRows,
-      mutRows,
-      itemRows,
-      locRows,
-      pushRows,
-    ] = await Promise.all([
-      this.db.select().from(delegations),
-      this.db.select().from(requests),
-      this.db.select().from(tasks),
-      this.db.select().from(cashAccounts),
-      this.db.select().from(budgetPeriods),
-      this.db.select().from(payments),
-      this.db.select().from(stockBalances),
-      this.db.select().from(stockMoves),
-      this.db.select().from(refunds),
-      this.db.select().from(refundReceipts),
-      this.db.select().from(journals),
-      this.db.select().from(periodClosures),
-      this.db.select().from(attachments),
-      this.db.select().from(notifications),
-      this.db.select().from(requestTemplates),
-      this.db.select().from(autoApproveSettings),
-      this.db.select().from(bankMutations),
-      this.db.select().from(inventoryItems),
-      this.db.select().from(inventoryLocations),
-      this.db.select().from(webPushSubscriptions),
-    ]);
+    // Supavisor transaction mode requires queries to run sequentially without pipelining.
+    const delRows = await this.db.select().from(delegations);
+    const reqRows = await this.db.select().from(requests);
+    const taskRows = await this.db.select().from(tasks);
+    const accRows = await this.db.select().from(cashAccounts);
+    const periodRows = await this.db.select().from(budgetPeriods);
+    const payRows = await this.db.select().from(payments);
+    const balRows = await this.db.select().from(stockBalances);
+    const moveRows = await this.db.select().from(stockMoves);
+    const refRows = await this.db.select().from(refunds);
+    const refRecRows = await this.db.select().from(refundReceipts);
+    const jRows = await this.db.select().from(journals);
+    const cRows = await this.db.select().from(periodClosures);
+    const attRows = await this.db.select().from(attachments);
+    const notifRows = await this.db.select().from(notifications);
+    const tplRows = await this.db.select().from(requestTemplates);
+    const autoRows = await this.db.select().from(autoApproveSettings);
+    const mutRows = await this.db.select().from(bankMutations);
+    const itemRows = await this.db.select().from(inventoryItems);
+    const locRows = await this.db.select().from(inventoryLocations);
+    const pushRows = await this.db.select().from(webPushSubscriptions);
 
     bundle.accessStore.delegations.clear();
     for (const r of delRows) {

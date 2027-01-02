@@ -102,19 +102,21 @@ export function createApp(deps?: AppDependencies) {
 
   app.use('*', async (c, next) => {
     const isWrite = ['POST', 'PATCH', 'PUT', 'DELETE'].includes(c.req.method);
+    const needsBusinessSync = Boolean(businessPersistence) && !c.req.path.startsWith('/api/app/auth/');
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
     let finishBusinessRequest: ((shouldPersist?: boolean) => Promise<void>) | null = null;
     try {
-      const businessReadyPromise = businessPersistence
-        ? businessPersistence.beginRequest(businessBundle, isWrite).then((finish) => {
-            if (timedOut) {
-              void finish(false);
-              return null;
-            }
-            return finish;
-          })
-        : Promise.resolve(null);
+      const businessReadyPromise =
+        needsBusinessSync && businessPersistence
+          ? businessPersistence.beginRequest(businessBundle, isWrite).then((finish) => {
+              if (timedOut) {
+                void finish(false);
+                return null;
+              }
+              return finish;
+            })
+          : Promise.resolve(null);
       const [, finish] = await Promise.race([
         Promise.all([accessStore.ensureReady(), businessReadyPromise]),
         new Promise<never>((_, reject) => {

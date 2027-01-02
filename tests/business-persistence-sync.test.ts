@@ -8,8 +8,9 @@ import * as schema from '../src/server/db/schema/index';
  * Fake Drizzle DB in-memory yang meniru satu database PostgreSQL bersama
  * yang diakses oleh beberapa instance serverless hangat (Vercel).
  */
-function createSharedFakeDb(opts?: { failSelect?: boolean }) {
+function createSharedFakeDb(opts?: { failSelect?: boolean; forbidPipelining?: boolean }) {
   const tables = new Map<unknown, Map<string, Record<string, unknown>>>();
+  let inFlightQueries = 0;
 
   function getTableStore(table: unknown) {
     let store = tables.get(table);
@@ -34,10 +35,20 @@ function createSharedFakeDb(opts?: { failSelect?: boolean }) {
     select() {
       return {
         async from(table: unknown) {
-          if (opts?.failSelect) {
-            throw new Error('SIMULATED_DB_ERROR');
+          inFlightQueries += 1;
+          if (opts?.forbidPipelining && inFlightQueries > 1) {
+            inFlightQueries -= 1;
+            throw new Error('PIPELINING_DETECTED_ON_SUPAVISOR');
           }
-          return [...getTableStore(table).values()].map((r) => structuredClone(r));
+          try {
+            await Promise.resolve();
+            if (opts?.failSelect) {
+              throw new Error('SIMULATED_DB_ERROR');
+            }
+            return [...getTableStore(table).values()].map((r) => structuredClone(r));
+          } finally {
+            inFlightQueries -= 1;
+          }
         },
       };
     },
@@ -187,5 +198,18 @@ describe('PostgresBusinessPersistence multi-instance serverless sync', () => {
     expect(res.status).toBe(503);
     const body = (await res.json()) as { code: string };
     expect(body.code).toBe('DATABASE_UNAVAILABLE');
+  });
+
+  test('hidrasi modul bisnis tidak melakukan query pipelining (aman untuk Supavisor transaction mode)', async () => {
+    const strictDb = createSharedFakeDb({ forbidPipelining: true });
+    const app = createServerlessInstance(strictDb);
+    const authHeaders = { Authorization: 'Bearer tok-staff' };
+
+    const [r1, r2] = await Promise.all([
+      app.request('/api/app/pengajuan', { headers: authHeaders }),
+      app.request('/api/app/templat', { headers: authHeaders }),
+    ]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
   });
 });
