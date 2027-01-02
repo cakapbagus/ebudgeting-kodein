@@ -1859,15 +1859,27 @@ export class AccessStore {
     meta?: RequestMeta,
     nowMs = Date.now(),
   ) {
-    if (actor.activeRole !== SUPERADMIN_ROLE) {
-      return { error: 'Hanya superadmin yang dapat mereset MFA pengguna.', code: 'FORBIDDEN' as const };
+    if (actor.activeRole !== SUPERADMIN_ROLE && actor.activeRole !== 'admin') {
+      return {
+        error: 'Hanya admin atau superadmin yang dapat mereset MFA pengguna.',
+        code: 'FORBIDDEN' as const,
+      };
+    }
+    if (targetUserId === actor.user.id) {
+      return {
+        error: 'Tidak dapat mereset MFA akun sendiri melalui menu ini. Gunakan halaman Akun.',
+        code: 'FORBIDDEN' as const,
+      };
+    }
+    if (targetUserId === SUPERADMIN_USER_ID) {
+      return {
+        error: 'Reset MFA superadmin tidak dapat dilakukan melalui endpoint ini.',
+        code: 'FORBIDDEN' as const,
+      };
     }
     const fresh = this.assertFreshVerificationForMfaChange(actor, nowMs);
     if (!fresh.ok) {
       return { error: fresh.message, code: fresh.code, requiredMethod: fresh.requiredMethod };
-    }
-    if (targetUserId === SUPERADMIN_USER_ID) {
-      return { error: 'Reset MFA superadmin tidak dapat dilakukan melalui endpoint ini.', code: 'FORBIDDEN' as const };
     }
     const target = this.users.get(targetUserId);
     if (!target || target.status === 'archived') {

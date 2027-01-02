@@ -258,7 +258,7 @@ describe('MFA Redesign: Passkeys, TOTP, Recovery Codes, Fresh Verification & Sup
     expect(disableFinBody.code).toBe('MFA_LAST_METHOD_REQUIRED');
   });
 
-  it('allows only superadmin to perform audited user MFA reset with all-session revocation and mandatory re-enrollment', async () => {
+  it('allows admin and superadmin to perform audited user MFA resets with session revocation and mandatory re-enrollment', async () => {
     const prevUser = process.env.SUPERADMIN_USERNAME;
     const prevHash = process.env.SUPERADMIN_PASSWORD_HASH;
     process.env.SUPERADMIN_USERNAME = 'supermfa';
@@ -285,13 +285,73 @@ describe('MFA Redesign: Passkeys, TOTP, Recovery Codes, Fresh Verification & Sup
         body: JSON.stringify({ code: generateTotpCode(finSecret) }),
       });
 
-      // 2. Regular admin CANNOT reset MFA
+      // 2. Non-admin (finance) CANNOT reset MFA, and admin CANNOT self-reset or reset superadmin
+      const nonAdminReset = await app.request('/api/app/pengguna/u-finance-1/reset-mfa', {
+        method: 'POST',
+        headers: { Cookie: finCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'coba reset' }),
+      });
+      expect(nonAdminReset.status).toBe(403);
+
+      const unverifiedReset = await app.request('/api/app/pengguna/u-finance-1/reset-mfa', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer tok-admin' },
+      });
+      expect(unverifiedReset.status).toBe(403);
+
+      const adminLogin = await app.request('/api/app/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin1', password: 'KodeinDev2027!' }),
+      });
+      expect(adminLogin.status).toBe(200);
+      const adminCookie = cookieHeader(adminLogin);
+      const adminSetup = await app.request('/api/app/auth/totp/setup', {
+        method: 'POST',
+        headers: { Cookie: adminCookie },
+      });
+      const adminSecret = ((await adminSetup.json()) as { secret: string }).secret;
+      const adminConfirm = await app.request('/api/app/auth/totp/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({ code: generateTotpCode(adminSecret) }),
+      });
+      expect(adminConfirm.status).toBe(200);
+
+      for (const target of ['u-admin-1', 'env-superadmin']) {
+        const forbiddenReset = await app.request(`/api/app/pengguna/${target}/reset-mfa`, {
+          method: 'POST',
+          headers: { Cookie: adminCookie },
+        });
+        expect(forbiddenReset.status).toBe(403);
+        expect(await forbiddenReset.json()).toMatchObject({ code: 'FORBIDDEN' });
+      }
+
       const adminReset = await app.request('/api/app/pengguna/u-finance-1/reset-mfa', {
         method: 'POST',
-        headers: { Authorization: 'Bearer tok-admin', 'Content-Type': 'application/json' },
+        headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'kehilangan perangkat' }),
       });
-      expect(adminReset.status).toBe(403);
+      expect(adminReset.status).toBe(200);
+      expect((await app.request('/api/app/akun', { headers: { Cookie: finCookie } })).status).toBe(401);
+
+      // Re-enroll finance1 so superadmin reset path is also tested below
+      const finLogin2 = await app.request('/api/app/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'finance1', password: 'KodeinDev2027!' }),
+      });
+      const finCookie2 = cookieHeader(finLogin2);
+      const finSetup2 = await app.request('/api/app/auth/totp/setup', {
+        method: 'POST',
+        headers: { Cookie: finCookie2 },
+      });
+      const finSecret2 = ((await finSetup2.json()) as { secret: string }).secret;
+      await app.request('/api/app/auth/totp/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: finCookie2 },
+        body: JSON.stringify({ code: generateTotpCode(finSecret2) }),
+      });
 
       // 3. Superadmin logs in & completes TOTP setup
       const superLogin = await app.request('/api/app/auth/login', {
@@ -327,7 +387,7 @@ describe('MFA Redesign: Passkeys, TOTP, Recovery Codes, Fresh Verification & Sup
 
       // 5. Finance1's old session is revoked
       const oldFinReq = await app.request('/api/app/akun', {
-        headers: { Cookie: finCookie },
+        headers: { Cookie: finCookie2 },
       });
       expect(oldFinReq.status).toBe(401);
 
@@ -347,8 +407,11 @@ describe('MFA Redesign: Passkeys, TOTP, Recovery Codes, Fresh Verification & Sup
 
       // 7. Forensic audit logged user.mfa.reset
       const auditEntries = accessStore.forensicAudit.list({ action: 'user.mfa.reset' });
-      expect(auditEntries.length).toBe(1);
-      expect(auditEntries[0]?.targetId).toBe('u-finance-1');
+      expect(auditEntries).toHaveLength(2);
+      expect(auditEntries).toEqual(expect.arrayContaining([
+        expect.objectContaining({ actorRole: 'admin', targetId: 'u-finance-1' }),
+        expect.objectContaining({ actorRole: 'superadmin', targetId: 'u-finance-1' }),
+      ]));
     } finally {
       if (prevUser === undefined) delete process.env.SUPERADMIN_USERNAME;
       else process.env.SUPERADMIN_USERNAME = prevUser;

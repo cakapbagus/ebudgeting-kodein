@@ -473,7 +473,11 @@ function AppShell({
               path="/admin"
               element={
                 <GuardedRoute allowed={hasRolePermission(role, 'identity.manage')}>
-                  <UsersPage />
+                  <UsersPage
+                    currentUserId={session.profile?.id}
+                    canResetMfa={role === 'admin'}
+                    actorMfa={session.mfa ?? null}
+                  />
                 </GuardedRoute>
               }
             />
@@ -674,7 +678,13 @@ function SuperadminShell({
         <Routes>
           <Route
             path="/pengguna"
-            element={<UsersPage isSuperadmin={true} actorMfa={session.mfa ?? null} />}
+            element={
+              <UsersPage
+                currentUserId={session.profile?.id}
+                canResetMfa
+                actorMfa={session.mfa ?? null}
+              />
+            }
           />
           <Route path="/audit" element={<AuditPage />} />
           <Route path="/akun" element={<AccountPage />} />

@@ -29,8 +29,16 @@ interface ManagedUser {
   active_sessions: number;
 }
 
+const USER_STATUS_LABELS: Record<ManagedUser['status'], string> = {
+  active: 'Aktif',
+  inactive: 'Inaktif',
+  pending: 'Menunggu Persetujuan',
+  rejected: 'Ditolak',
+};
+
 interface UsersPageProps {
-  isSuperadmin?: boolean;
+  currentUserId?: string;
+  canResetMfa?: boolean;
   actorMfa?: MfaSummary | null;
 }
 
@@ -70,7 +78,7 @@ function RoleChoices({ user, defaultRoles }: { user: ManagedUser; defaultRoles: 
           {ADDON_ROLES.map((role) => (
             <label
               key={role}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#D8E2E7] bg-[#F4F7F8] px-2.5 py-1.5 text-xs"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-xs text-violet-800"
             >
               <input
                 type="checkbox"
@@ -87,7 +95,11 @@ function RoleChoices({ user, defaultRoles }: { user: ManagedUser; defaultRoles: 
   );
 }
 
-export function UsersPage({ isSuperadmin = false, actorMfa = null }: UsersPageProps = {}) {
+export function UsersPage({
+  currentUserId,
+  canResetMfa = false,
+  actorMfa = null,
+}: UsersPageProps = {}) {
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -458,7 +470,7 @@ export function UsersPage({ isSuperadmin = false, actorMfa = null }: UsersPagePr
               {ADDON_ROLES.map((role) => (
                 <label
                   key={role}
-                  className="inline-flex items-center gap-1.5 text-xs bg-[#F4F7F8] px-2.5 py-1.5 rounded-lg border border-[#D8E2E7] cursor-pointer"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-xs text-violet-800"
                 >
                   <input
                     type="checkbox"
@@ -505,12 +517,16 @@ export function UsersPage({ isSuperadmin = false, actorMfa = null }: UsersPagePr
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap gap-1">
-                      {u.roles.map((r) => (
+                      {u.roles.map((role) => (
                         <span
-                          key={r}
-                          className="text-xs px-2 py-0.5 rounded bg-[#EBF3F2] text-[#00645C]"
+                          key={role}
+                          className={`text-xs px-2 py-0.5 rounded ${
+                            ADDON_ROLES.some((addonRole) => addonRole === role)
+                              ? 'bg-violet-50 text-violet-800'
+                              : 'bg-[#EBF3F2] text-[#00645C]'
+                          }`}
                         >
-                          {ROLE_LABELS[r]}
+                          {ROLE_LABELS[role]}
                         </span>
                       ))}
                     </div>
@@ -523,7 +539,7 @@ export function UsersPage({ isSuperadmin = false, actorMfa = null }: UsersPagePr
                           : 'bg-red-50 text-red-700'
                       }`}
                     >
-                      {u.status}
+                      {USER_STATUS_LABELS[u.status]}
                     </span>
                   </td>
                   <td className="px-4 py-3">
@@ -562,17 +578,8 @@ export function UsersPage({ isSuperadmin = false, actorMfa = null }: UsersPagePr
                       >
                         Reset Password
                       </button>
-                      {u.status !== 'pending' && (
-                        <button
-                          type="button"
-                          disabled={savingUser}
-                          onClick={() => setEditingUserId(u.id)}
-                          className="rounded border border-[#C6D5DC] px-2.5 py-1 text-xs hover:bg-[#F4F7F8] disabled:opacity-50"
-                        >
-                          Edit Peran
-                        </button>
-                      )}
-                      {isSuperadmin &&
+                      {canResetMfa &&
+                        u.id !== currentUserId &&
                         (u.mfa_enabled ?? (u.totp_enabled || (u.passkey_count ?? 0) > 0)) && (
                           <button
                             type="button"
@@ -586,6 +593,16 @@ export function UsersPage({ isSuperadmin = false, actorMfa = null }: UsersPagePr
                             Reset MFA
                           </button>
                         )}
+                      {u.status !== 'pending' && (
+                        <button
+                          type="button"
+                          disabled={savingUser}
+                          onClick={() => setEditingUserId(u.id)}
+                          className="rounded border border-[#C6D5DC] px-2.5 py-1 text-xs hover:bg-[#F4F7F8] disabled:opacity-50"
+                        >
+                          Edit Peran
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => void handleRevokeSessions(u)}
