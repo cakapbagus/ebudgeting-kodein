@@ -8,8 +8,8 @@ export function formatRupiah(amount: number): string {
 
 export const REQUEST_KIND_LABELS: Record<string, string> = {
   goods: 'Pengadaan Barang',
-  funding: 'Pengajuan Dana',
-  advance: 'Uang Muka Kegiatan',
+  funding: 'Pembayaran Langsung / Jasa (Non-stok)',
+  advance: 'Pengajuan Dana / DP Kegiatan (Wajib LPJ)',
   reimbursement: 'Reimbursement',
   capex_goods: 'CapEx Barang',
   capex_service: 'CapEx Jasa',
