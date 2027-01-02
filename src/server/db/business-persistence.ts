@@ -302,6 +302,10 @@ export class PostgresBusinessPersistence {
         locationId: r.locationId,
         kind: r.kind as StockMove['kind'],
         deltaQty: r.deltaQty,
+        reason: r.reason ?? undefined,
+        actorId: r.actorId ?? undefined,
+        actorName: r.actorName ?? undefined,
+        createdAt: r.createdAt.toISOString(),
       };
       bundle.inventory.moves.push(m);
     }
@@ -439,6 +443,8 @@ export class PostgresBusinessPersistence {
         condition: r.condition ?? undefined,
         pic: r.pic ?? undefined,
         qrCode: r.qrCode,
+        archived: r.archived,
+        lowStockNotified: r.lowStockNotified,
       });
     }
 
@@ -448,7 +454,10 @@ export class PostgresBusinessPersistence {
         id: r.id,
         code: r.code,
         name: r.name,
-        kind: r.kind as 'warehouse' | 'room',
+        kind: r.kind as 'warehouse' | 'room' | 'staff_custody',
+        pic: r.pic ?? undefined,
+        notes: r.notes ?? undefined,
+        archived: r.archived,
       });
     }
 
@@ -660,6 +669,10 @@ export class PostgresBusinessPersistence {
           locationId: m.locationId,
           kind: m.kind,
           deltaQty: m.deltaQty,
+          reason: m.reason ?? null,
+          actorId: m.actorId ?? null,
+          actorName: m.actorName ?? null,
+          createdAt: m.createdAt ? new Date(m.createdAt) : now,
         })
         .onConflictDoNothing({ target: stockMoves.id });
     }
@@ -867,11 +880,24 @@ export class PostgresBusinessPersistence {
           condition: item.condition ?? null,
           pic: item.pic ?? null,
           qrCode: item.qrCode,
+          archived: Boolean(item.archived),
+          lowStockNotified: Boolean(item.lowStockNotified),
           updatedAt: now,
         })
         .onConflictDoUpdate({
           target: inventoryItems.id,
-          set: { name: item.name, minStock: item.minStock, updatedAt: now },
+          set: {
+            name: item.name,
+            category: item.category,
+            unit: item.unit,
+            kind: item.kind,
+            minStock: item.minStock,
+            condition: item.condition ?? null,
+            pic: item.pic ?? null,
+            archived: Boolean(item.archived),
+            lowStockNotified: Boolean(item.lowStockNotified),
+            updatedAt: now,
+          },
         });
     }
 
@@ -883,11 +909,21 @@ export class PostgresBusinessPersistence {
           code: loc.code,
           name: loc.name,
           kind: loc.kind,
+          pic: loc.pic ?? null,
+          notes: loc.notes ?? null,
+          archived: Boolean(loc.archived),
           updatedAt: now,
         })
         .onConflictDoUpdate({
           target: inventoryLocations.id,
-          set: { name: loc.name, updatedAt: now },
+          set: {
+            name: loc.name,
+            kind: loc.kind,
+            pic: loc.pic ?? null,
+            notes: loc.notes ?? null,
+            archived: Boolean(loc.archived),
+            updatedAt: now,
+          },
         });
     }
 

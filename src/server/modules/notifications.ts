@@ -166,6 +166,45 @@ export class NotificationService {
     }
   }
 
+  enqueueLowStockAlert(input: {
+    eventId: string;
+    itemCode: string;
+    itemName: string;
+    unit: string;
+    totalOnHand: number;
+    minStock: number;
+    recipients: Array<{ userId: string; discordId?: string }>;
+    appUrl: string;
+  }) {
+    const safeSummary = `Stok menipis: ${input.itemName} (${input.itemCode}) tersisa ${input.totalOnHand} ${input.unit} (min. ${input.minStock} ${input.unit}). Cek: ${input.appUrl}/inventori`;
+    for (const r of input.recipients) {
+      this.inbox.push({
+        userId: r.userId,
+        eventId: input.eventId,
+        summary: safeSummary,
+        read: false,
+      });
+      this.enqueue({
+        dedupKey: `${input.eventId}:web_push:${r.userId}`,
+        eventId: input.eventId,
+        requestId: `inv:${input.itemCode}`,
+        channel: 'web_push',
+        destinationKey: r.userId,
+        payloadSummary: safeSummary,
+      });
+      if (r.discordId) {
+        this.enqueue({
+          dedupKey: `${input.eventId}:discord_dm:${r.discordId}`,
+          eventId: input.eventId,
+          requestId: `inv:${input.itemCode}`,
+          channel: 'discord_dm',
+          destinationKey: r.discordId,
+          payloadSummary: safeSummary,
+        });
+      }
+    }
+  }
+
   dispatchBatch(
     sender: (item: OutboxItem) => { ok: boolean; messageId?: string; threadId?: string },
     limit = 20,

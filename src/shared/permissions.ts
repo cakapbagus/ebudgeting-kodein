@@ -111,6 +111,7 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     'receipt.confirm',
     'lpj.submit',
     'refund.submit',
+    'inventory.lookup',
   ],
   finance: [
     'request.goods.create',
@@ -158,6 +159,7 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     'approval.automation.configure',
     'payment.personal.verify',
     'budget.read',
+    'inventory.lookup',
     'report.read',
     'report.export',
     'delegation.manage',
@@ -170,6 +172,7 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     'payment.personal.verify',
     'budget.read',
     'budget.adjust',
+    'inventory.lookup',
     'report.read',
     'report.export',
     'delegation.manage',

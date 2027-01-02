@@ -1,9 +1,10 @@
 import { hasRolePermission, ROLES, type RoleCode, SUPERADMIN_ROLE } from '@shared/permissions';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { Settings } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { MfaStepUpModal } from '../components/MfaStepUpModal';
+import { apiJson } from '../lib/format';
 import type { FreshAuthRequirement } from '../lib/mfa';
 import { AccountPage } from '../pages/AccountPage';
 import { AuditPage } from '../pages/AuditPage';
@@ -36,6 +37,11 @@ const queryClient = new QueryClient({
 
 const NAV_ITEMS = [
   { path: '/', label: 'Beranda', check: () => true },
+  {
+    path: '/notifikasi',
+    label: 'Notifikasi',
+    check: (r: RoleCode) => r !== 'admin' && r !== 'api_manager',
+  },
   {
     path: '/tugas',
     label: 'Tugas saya',
@@ -105,11 +111,6 @@ const NAV_ITEMS = [
     path: '/laporan',
     label: 'Laporan',
     check: (r: RoleCode) => hasRolePermission(r, 'report.read'),
-  },
-  {
-    path: '/notifikasi',
-    label: 'Notifikasi',
-    check: (r: RoleCode) => r !== 'admin' && r !== 'api_manager',
   },
   {
     path: '/admin',
@@ -213,6 +214,15 @@ function AppShell({
   const canCreateRequest = visibleNav.some((item) => item.path === '/pengajuan');
   const canCreateRecurring = visibleNav.some((item) => item.path === '/pengajuan-berulang');
   const canViewNotifications = visibleNav.some((item) => item.path === '/notifikasi');
+  const { data: notificationsData } = useQuery({
+    queryKey: ['notifications'],
+    queryFn: () => apiJson<{ items: Array<{ read: boolean }> }>('/api/app/notifikasi'),
+    enabled: canViewNotifications && online,
+    refetchInterval: 30_000,
+    refetchOnWindowFocus: true,
+  });
+  const unreadNotificationsCount =
+    notificationsData?.items.reduce((count, item) => (item.read ? count : count + 1), 0) ?? 0;
   const mobileNavColsClass =
     canCreateRequest && canViewNotifications
       ? 'grid-cols-5'
@@ -374,15 +384,24 @@ function AppShell({
             <nav aria-label="Navigasi utama" className="space-y-1">
               {visibleNav.map((item) => {
                 const active = location.pathname === item.path;
+                const showUnreadBadge = item.path === '/notifikasi' && unreadNotificationsCount > 0;
                 return (
                   <Link
                     key={item.path}
                     to={item.path}
-                    className={`block min-h-11 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
+                    className={`flex min-h-11 items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
                       active ? 'bg-[#DCF5F0] text-[#00564F]' : 'text-[#172D36] hover:bg-[#F4F7F8]'
                     }`}
                   >
-                    {item.label}
+                    <span>{item.label}</span>
+                    {showUnreadBadge && (
+                      <span
+                        aria-label={`${unreadNotificationsCount} notifikasi belum dibaca`}
+                        className="inline-flex min-w-5 items-center justify-center rounded-full bg-[#A1252C] px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white tabular-nums"
+                      >
+                        {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
+                      </span>
+                    )}
                   </Link>
                 );
               })}
@@ -561,20 +580,31 @@ function AppShell({
               </button>
             </div>
             <nav aria-label="Menu lengkap ponsel" className="grid grid-cols-1 gap-1">
-              {visibleNav.map((item) => (
-                <Link
-                  key={item.path}
-                  to={item.path}
-                  onClick={() => setDrawerOpen(false)}
-                  className={`flex min-h-11 items-center rounded-lg px-3 text-sm font-medium ${
-                    location.pathname === item.path
-                      ? 'bg-[#DCF5F0] text-[#00564F]'
-                      : 'text-[#172D36] hover:bg-[#F4F7F8]'
-                  }`}
-                >
-                  {item.label}
-                </Link>
-              ))}
+              {visibleNav.map((item) => {
+                const showUnreadBadge = item.path === '/notifikasi' && unreadNotificationsCount > 0;
+                return (
+                  <Link
+                    key={item.path}
+                    to={item.path}
+                    onClick={() => setDrawerOpen(false)}
+                    className={`flex min-h-11 items-center justify-between gap-2 rounded-lg px-3 text-sm font-medium ${
+                      location.pathname === item.path
+                        ? 'bg-[#DCF5F0] text-[#00564F]'
+                        : 'text-[#172D36] hover:bg-[#F4F7F8]'
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                    {showUnreadBadge && (
+                      <span
+                        aria-label={`${unreadNotificationsCount} notifikasi belum dibaca`}
+                        className="inline-flex min-w-5 items-center justify-center rounded-full bg-[#A1252C] px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white tabular-nums"
+                      >
+                        {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
+                      </span>
+                    )}
+                  </Link>
+                );
+              })}
             </nav>
             <div className="mt-4 border-t border-[#D9E2E5] pt-3 text-xs">
               <AccountShortcut
@@ -623,9 +653,22 @@ function AppShell({
         {canViewNotifications && (
           <Link
             to="/notifikasi"
-            className="flex min-h-12 items-center justify-center px-1 font-medium text-[#172D36]"
+            aria-label={
+              unreadNotificationsCount > 0
+                ? `Notifikasi (${unreadNotificationsCount} belum dibaca)`
+                : 'Notifikasi'
+            }
+            className="flex min-h-12 items-center justify-center gap-1 px-1 font-medium text-[#172D36]"
           >
-            Info
+            <span>Info</span>
+            {unreadNotificationsCount > 0 && (
+              <span
+                aria-hidden="true"
+                className="inline-flex min-w-4 items-center justify-center rounded-full bg-[#A1252C] px-1 py-0.5 text-[10px] font-semibold leading-none text-white tabular-nums"
+              >
+                {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
+              </span>
+            )}
           </Link>
         )}
         <button

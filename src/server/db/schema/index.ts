@@ -232,6 +232,9 @@ export const stockMoves = appSchema.table('stock_moves', {
   locationId: text('location_id').notNull(),
   kind: text('kind').notNull(),
   deltaQty: integer('delta_qty').notNull(),
+  reason: text('reason'),
+  actorId: text('actor_id'),
+  actorName: text('actor_name'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -349,6 +352,8 @@ export const inventoryItems = appSchema.table('inventory_items', {
   condition: text('condition'),
   pic: text('pic'),
   qrCode: text('qr_code').notNull(),
+  archived: boolean('archived').notNull().default(false),
+  lowStockNotified: boolean('low_stock_notified').notNull().default(false),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -357,6 +362,9 @@ export const inventoryLocations = appSchema.table('inventory_locations', {
   code: text('code').notNull().unique(),
   name: text('name').notNull(),
   kind: text('kind').notNull(),
+  pic: text('pic'),
+  notes: text('notes'),
+  archived: boolean('archived').notNull().default(false),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 

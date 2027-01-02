@@ -2,7 +2,7 @@ import { REQUEST_KIND_CREATE_PERMISSION, type RequestKind } from '@shared/domain
 import { hasRolePermission, type RoleCode } from '@shared/permissions';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { AttachmentUploader, type UploadedAttachment } from '../components/AttachmentUploader';
 import {
   DeleteRequestModal,
@@ -19,12 +19,37 @@ import {
 type RequestSummary = EditableRequestData;
 
 interface LineDraft {
+  item_id: string;
   description: string;
   requested_qty: string;
   allocated_qty: string;
   unit_price_rp: string;
   target_location_id: string;
   vendor_id: string;
+}
+
+interface InventoryCatalogLite {
+  items: Array<{
+    id: string;
+    code: string;
+    name: string;
+    category: string;
+    unit: string;
+    minStock: number;
+    archived?: boolean;
+  }>;
+  locations: Array<{
+    id: string;
+    code: string;
+    name: string;
+    kind: string;
+    archived?: boolean;
+  }>;
+  balances: Array<{
+    itemId: string;
+    locationId: string;
+    onHand: number;
+  }>;
 }
 
 const CREATABLE_KINDS: RequestKind[] = [
@@ -40,6 +65,7 @@ const CREATABLE_KINDS: RequestKind[] = [
 
 export function RequestsPage() {
   const qc = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
   const formSectionRef = useRef<HTMLElement | null>(null);
   const { data: account } = useQuery({
     queryKey: ['account-lite'],
@@ -50,12 +76,31 @@ export function RequestsPage() {
   const allowedKinds = CREATABLE_KINDS.filter((k) =>
     hasRolePermission(activeRole, REQUEST_KIND_CREATE_PERMISSION[k]),
   );
+  const canLookupInventory =
+    hasRolePermission(activeRole, 'inventory.lookup') ||
+    hasRolePermission(activeRole, 'inventory.manage');
+
+  const { data: invCatalog } = useQuery({
+    queryKey: ['inventory-catalog-lite'],
+    queryFn: () => apiJson<InventoryCatalogLite>('/api/app/inventori'),
+    enabled: canLookupInventory,
+  });
+
+  const activeInvItems = (invCatalog?.items ?? []).filter((i) => !i.archived);
+  const activeInvLocations = (invCatalog?.locations ?? []).filter((l) => !l.archived);
+
+  function getInvTotalStock(itemCode: string): number {
+    return (invCatalog?.balances ?? [])
+      .filter((b) => b.itemId.toUpperCase() === itemCode.toUpperCase())
+      .reduce((s, b) => s + b.onHand, 0);
+  }
 
   const [kind, setKind] = useState<RequestKind>('goods');
   const [title, setTitle] = useState('');
   const [reason, setReason] = useState('');
   const [lines, setLines] = useState<LineDraft[]>([
     {
+      item_id: '',
       description: '',
       requested_qty: '1',
       allocated_qty: '0',
@@ -102,6 +147,7 @@ export function RequestsPage() {
     setLines(
       item.lines.length > 0
         ? item.lines.map((l) => ({
+            item_id: '',
             description: l.description,
             requested_qty: String(l.requested_qty),
             allocated_qty: String(l.allocated_qty),
@@ -111,6 +157,7 @@ export function RequestsPage() {
           }))
         : [
             {
+              item_id: '',
               description: '',
               requested_qty: '1',
               allocated_qty: '0',
@@ -132,6 +179,46 @@ export function RequestsPage() {
       setKind(firstAllowed);
     }
   }, [activeRole]);
+
+  useEffect(() => {
+    const prefillCode = searchParams.get('prefill_item');
+    if (!prefillCode || !invCatalog) return;
+    const found = activeInvItems.find(
+      (it) => it.code.toUpperCase() === prefillCode.trim().toUpperCase(),
+    );
+    if (!found) return;
+    const currentTotal = getInvTotalStock(found.code);
+    const suggestedQty = Math.max(1, found.minStock - currentTotal);
+    if (allowedKinds.includes('goods')) {
+      setKind('goods');
+    }
+    setTitle(`Pengadaan ${found.name}`);
+    setReason(
+      found.minStock > 0 && currentTotal < found.minStock
+        ? `Restock karena stok (${currentTotal} ${found.unit}) di bawah batas minimum (${found.minStock} ${found.unit}).`
+        : '',
+    );
+    setLines([
+      {
+        item_id: found.code,
+        description: found.name,
+        requested_qty: String(suggestedQty),
+        allocated_qty: '0',
+        unit_price_rp: '0',
+        target_location_id: activeInvLocations[0]?.code ?? '',
+        vendor_id: '',
+      },
+    ]);
+    setMessage(
+      `Formulir diisi otomatis dari katalog inventori: "${found.name}" (${found.code}). Silakan lengkapi harga satuan sebelum mengirim.`,
+    );
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('prefill_item');
+    setSearchParams(nextParams, { replace: true });
+    formSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [searchParams, invCatalog]);
+
+  const isGoodsKind = kind === 'goods' || kind === 'capex_goods';
 
   const isCombinedTech =
     (kind === 'goods' && activeRole === 'sarpras') ||
@@ -177,6 +264,7 @@ export function RequestsPage() {
     setUploaded([]);
     setLines([
       {
+        item_id: '',
         description: '',
         requested_qty: '1',
         allocated_qty: '0',
@@ -208,6 +296,7 @@ export function RequestsPage() {
           attachment_ids: uploaded.map((u) => u.id),
           submit_now: submitNow,
           lines: lines.map((l) => ({
+            item_id: l.item_id.trim() || undefined,
             description: l.description.trim() || title.trim(),
             requested_qty: Math.max(1, Number(l.requested_qty) || 1),
             allocated_qty: isCombinedTech ? Math.max(0, Number(l.allocated_qty) || 0) : 0,
@@ -307,6 +396,7 @@ export function RequestsPage() {
                 setLines((prev) => [
                   ...prev,
                   {
+                    item_id: '',
                     description: '',
                     requested_qty: '1',
                     allocated_qty: '0',
@@ -326,20 +416,53 @@ export function RequestsPage() {
               key={idx}
               className="grid grid-cols-1 gap-2 rounded-lg bg-[#F4F7F8] p-3 text-xs sm:grid-cols-6"
             >
-              <label className="sm:col-span-2">
-                Deskripsi item #{idx + 1}
-                <input
-                  type="text"
-                  value={line.description}
-                  onChange={(e) =>
-                    setLines((prev) =>
-                      prev.map((l, i) => (i === idx ? { ...l, description: e.target.value } : l)),
-                    )
-                  }
-                  placeholder="Contoh: Kertas A4 80gsm"
-                  className="mt-0.5 min-h-10 w-full rounded border border-[#667D87] bg-white px-2 text-sm"
-                />
-              </label>
+              <div className="sm:col-span-2 space-y-1.5">
+                {isGoodsKind && activeInvItems.length > 0 && (
+                  <label className="block">
+                    Pilih dari Inventori (opsional)
+                    <select
+                      value={line.item_id}
+                      onChange={(e) => {
+                        const code = e.target.value;
+                        const picked = activeInvItems.find((it) => it.code === code);
+                        setLines((prev) =>
+                          prev.map((l, i) =>
+                            i === idx
+                              ? {
+                                  ...l,
+                                  item_id: code,
+                                  description: picked ? picked.name : l.description,
+                                }
+                              : l,
+                          ),
+                        );
+                      }}
+                      className="mt-0.5 min-h-10 w-full rounded border border-[#667D87] bg-white px-2 text-xs text-[#172D36]"
+                    >
+                      <option value="">— Barang baru / ketik manual —</option>
+                      {activeInvItems.map((it) => (
+                        <option key={it.code} value={it.code}>
+                          {it.name} ({it.code}) • Stok: {getInvTotalStock(it.code)} {it.unit}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <label className="block">
+                  Deskripsi item #{idx + 1}
+                  <input
+                    type="text"
+                    value={line.description}
+                    onChange={(e) =>
+                      setLines((prev) =>
+                        prev.map((l, i) => (i === idx ? { ...l, description: e.target.value } : l)),
+                      )
+                    }
+                    placeholder="Contoh: Kertas A4 80gsm"
+                    className="mt-0.5 min-h-10 w-full rounded border border-[#667D87] bg-white px-2 text-sm"
+                  />
+                </label>
+              </div>
               <label>
                 Qty Diminta
                 <input
@@ -389,19 +512,40 @@ export function RequestsPage() {
               {isCombinedTech && (
                 <label>
                   Target Inventori *
-                  <input
-                    type="text"
-                    value={line.target_location_id}
-                    onChange={(e) =>
-                      setLines((prev) =>
-                        prev.map((l, i) =>
-                          i === idx ? { ...l, target_location_id: e.target.value } : l,
-                        ),
-                      )
-                    }
-                    placeholder="gudang-utama"
-                    className="mt-0.5 min-h-10 w-full rounded border border-[#667D87] bg-white px-2 text-sm"
-                  />
+                  {activeInvLocations.length > 0 ? (
+                    <select
+                      value={line.target_location_id}
+                      onChange={(e) =>
+                        setLines((prev) =>
+                          prev.map((l, i) =>
+                            i === idx ? { ...l, target_location_id: e.target.value } : l,
+                          ),
+                        )
+                      }
+                      className="mt-0.5 min-h-10 w-full rounded border border-[#667D87] bg-white px-2 text-xs text-[#172D36]"
+                    >
+                      <option value="">— Pilih lokasi —</option>
+                      {activeInvLocations.map((loc) => (
+                        <option key={loc.code} value={loc.code}>
+                          {loc.name} ({loc.code})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={line.target_location_id}
+                      onChange={(e) =>
+                        setLines((prev) =>
+                          prev.map((l, i) =>
+                            i === idx ? { ...l, target_location_id: e.target.value } : l,
+                          ),
+                        )
+                      }
+                      placeholder="GUDANG-UTAMA"
+                      className="mt-0.5 min-h-10 w-full rounded border border-[#667D87] bg-white px-2 text-sm"
+                    />
+                  )}
                 </label>
               )}
               {lines.length > 1 && (

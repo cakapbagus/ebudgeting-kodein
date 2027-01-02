@@ -230,6 +230,38 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     }
   }
 
+  const appUrl = process.env.APP_URL ?? '';
+
+  function notifyLowStockIfNeeded() {
+    const newlyLow = inventory.evaluateLowStockTransitions();
+    if (newlyLow.length === 0) return [];
+    const recipients = [...store.users.values()]
+      .filter(
+        (u) =>
+          u.status === 'active' &&
+          (u.roles.includes('sarpras') || u.roles.includes('kepsek')),
+      )
+      .map((u) => ({
+        userId: u.id,
+        discordId: u.discordId,
+      }));
+    if (recipients.length > 0) {
+      for (const alert of newlyLow) {
+        notifications.enqueueLowStockAlert({
+          eventId: crypto.randomUUID(),
+          itemCode: alert.item.code,
+          itemName: alert.item.name,
+          unit: alert.item.unit,
+          totalOnHand: alert.totalOnHand,
+          minStock: alert.item.minStock,
+          recipients,
+          appUrl,
+        });
+      }
+    }
+    return newlyLow;
+  }
+
   // 1. Dashboard summary
   router.get('/dashboard', (c) => {
     const actor = c.get('actor');
@@ -821,6 +853,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
         });
       }
     }
+    notifyLowStockIfNeeded();
     return c.json({ request: serializeRequest(res.request, attachments, finance) });
   });
 
@@ -999,6 +1032,7 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
       const nextStatus = res.refund && res.refund.expectedRp > 0n ? 'partial' : 'completed';
       requests.syncStatus(pay.requestId, nextStatus, actor.user.id, 'Konfirmasi penerimaan barang');
     }
+    notifyLowStockIfNeeded();
     return c.json({
       ok: true,
       refund: res.refund
@@ -1538,19 +1572,37 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
       return c.json({ code: 'FORBIDDEN', message: 'Izin tidak mencukupi.' }, 403);
     }
     const balances = [...inventory.balances.values()];
-    const moves = [...inventory.moves].reverse().slice(0, 50);
+    const moves = [...inventory.moves].reverse().slice(0, 200);
     const items = [...inventory.items.values()];
     const locations = [...inventory.locations.values()];
     const lowStockAlerts = inventory.getLowStockAlerts().map((a) => ({
       item_code: a.item.code,
       item_name: a.item.name,
+      unit: a.item.unit,
+      category: a.item.category,
       min_stock: a.item.minStock,
       total_on_hand: a.totalOnHand,
     }));
-    return c.json({ balances, moves, items, locations, low_stock_alerts: lowStockAlerts });
+    const staffOptions = [...store.users.values()]
+      .filter((u) => u.status === 'active')
+      .map((u) => ({
+        id: u.id,
+        full_name: u.displayName,
+        roles: u.roles,
+      }))
+      .sort((a, b) => a.full_name.localeCompare(b.full_name));
+    return c.json({
+      balances,
+      moves,
+      items,
+      locations,
+      low_stock_alerts: lowStockAlerts,
+      staff_options: staffOptions,
+    });
   });
 
   router.post('/inventori/barang', requirePermission(store, 'inventory.manage'), async (c) => {
+    const actor = c.get('actor');
     const reqId = c.res.headers.get('X-Request-Id') ?? '';
     const body = (await c.req.json().catch(() => null)) as {
       code?: string;
@@ -1561,6 +1613,8 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
       min_stock?: number;
       condition?: string;
       pic?: string;
+      initial_stock?: number;
+      initial_location_id?: string;
     } | null;
     if (!body?.code?.trim() || !body.name?.trim()) {
       return c.json(
@@ -1574,11 +1628,60 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
       category: body.category ?? 'Umum',
       unit: body.unit ?? 'unit',
       kind: body.kind === 'asset' ? 'asset' : 'consumable',
-      minStock: Number(body.min_stock) || 0,
+      minStock: body.min_stock !== undefined ? Math.max(0, Math.trunc(Number(body.min_stock) || 0)) : 0,
       condition: body.condition,
       pic: body.pic,
     });
-    return c.json({ item }, 201);
+    const initQty = Math.trunc(Number(body.initial_stock) || 0);
+    if (initQty > 0 && body.initial_location_id?.trim()) {
+      const adj = inventory.adjustStock({
+        itemId: item.code,
+        locationId: body.initial_location_id.trim(),
+        mode: 'delta',
+        deltaQty: initQty,
+        reason: 'Stok awal saat pendaftaran barang',
+        actorId: actor.user.id,
+        actorName: actor.user.displayName,
+      });
+      if (adj.error) {
+        return c.json({ code: 'CONFLICT', message: adj.error, request_id: reqId }, 409);
+      }
+    }
+    const notified = notifyLowStockIfNeeded();
+    return c.json({ item, low_stock_notified: notified.length }, 201);
+  });
+
+  router.patch('/inventori/barang/:id', requirePermission(store, 'inventory.manage'), async (c) => {
+    const reqId = c.res.headers.get('X-Request-Id') ?? '';
+    const itemId = c.req.param('id') ?? '';
+    const body = (await c.req.json().catch(() => null)) as {
+      name?: string;
+      category?: string;
+      unit?: string;
+      kind?: 'consumable' | 'asset';
+      min_stock?: number;
+      condition?: string;
+      pic?: string;
+      archived?: boolean;
+    } | null;
+    if (!body) {
+      return c.json({ code: 'VALIDATION_ERROR', message: 'Data perubahan tidak valid.', request_id: reqId }, 422);
+    }
+    const res = inventory.updateItem(itemId, {
+      name: body.name,
+      category: body.category,
+      unit: body.unit,
+      kind: body.kind,
+      minStock: body.min_stock !== undefined ? Number(body.min_stock) : undefined,
+      condition: body.condition,
+      pic: body.pic,
+      archived: body.archived,
+    });
+    if (res.error) {
+      return c.json({ code: 'CONFLICT', message: res.error, request_id: reqId }, 409);
+    }
+    const notified = notifyLowStockIfNeeded();
+    return c.json({ item: res.item, low_stock_notified: notified.length });
   });
 
   router.post('/inventori/lokasi', requirePermission(store, 'inventory.manage'), async (c) => {
@@ -1586,7 +1689,9 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     const body = (await c.req.json().catch(() => null)) as {
       code?: string;
       name?: string;
-      kind?: 'warehouse' | 'room';
+      kind?: 'warehouse' | 'room' | 'staff_custody';
+      pic?: string;
+      notes?: string;
     } | null;
     if (!body?.code?.trim() || !body.name?.trim()) {
       return c.json(
@@ -1594,15 +1699,56 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
         422,
       );
     }
+    const kind =
+      body.kind === 'room' || body.kind === 'staff_custody' ? body.kind : 'warehouse';
+    if (kind === 'staff_custody' && !body.pic?.trim()) {
+      return c.json(
+        {
+          code: 'VALIDATION_ERROR',
+          message: 'Nama staf pemegang (PIC) wajib diisi untuk lokasi bertipe Dipegang Staf.',
+          request_id: reqId,
+        },
+        422,
+      );
+    }
     const location = inventory.registerLocation({
       code: body.code,
       name: body.name,
-      kind: body.kind === 'room' ? 'room' : 'warehouse',
+      kind,
+      pic: body.pic,
+      notes: body.notes,
     });
     return c.json({ location }, 201);
   });
 
+  router.patch('/inventori/lokasi/:id', requirePermission(store, 'inventory.manage'), async (c) => {
+    const reqId = c.res.headers.get('X-Request-Id') ?? '';
+    const locId = c.req.param('id') ?? '';
+    const body = (await c.req.json().catch(() => null)) as {
+      name?: string;
+      kind?: 'warehouse' | 'room' | 'staff_custody';
+      pic?: string;
+      notes?: string;
+      archived?: boolean;
+    } | null;
+    if (!body) {
+      return c.json({ code: 'VALIDATION_ERROR', message: 'Data perubahan tidak valid.', request_id: reqId }, 422);
+    }
+    const res = inventory.updateLocation(locId, {
+      name: body.name,
+      kind: body.kind,
+      pic: body.pic,
+      notes: body.notes,
+      archived: body.archived,
+    });
+    if (res.error) {
+      return c.json({ code: 'CONFLICT', message: res.error, request_id: reqId }, 409);
+    }
+    return c.json({ location: res.location });
+  });
+
   router.post('/inventori/mutasi', requirePermission(store, 'inventory.manage'), async (c) => {
+    const actor = c.get('actor');
     const reqId = c.res.headers.get('X-Request-Id') ?? '';
     const body = (await c.req.json().catch(() => null)) as {
       item_id?: string;
@@ -1623,45 +1769,53 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
       toLocationId: body.to_location_id.trim(),
       qty: Math.trunc(Number(body.qty)),
       reason: body.reason?.trim(),
+      actorId: actor.user.id,
+      actorName: actor.user.displayName,
     });
     if (res.error) {
       return c.json({ code: 'CONFLICT', message: res.error, request_id: reqId }, 409);
     }
-    return c.json({ ok: true }, 201);
+    const notified = notifyLowStockIfNeeded();
+    return c.json({ ok: true, low_stock_notified: notified.length }, 201);
   });
 
   router.post('/inventori/opname', requirePermission(store, 'inventory.manage'), async (c) => {
+    const actor = c.get('actor');
     const reqId = c.res.headers.get('X-Request-Id') ?? '';
     const body = (await c.req.json().catch(() => null)) as {
       item_id?: string;
       location_id?: string;
+      mode?: 'set' | 'delta';
+      target_qty?: number;
       delta_qty?: number;
+      reason?: string;
     } | null;
-    if (!body?.item_id?.trim() || !body.location_id?.trim() || !Number.isFinite(body.delta_qty)) {
+    const mode = body?.mode === 'set' ? 'set' : 'delta';
+    const hasQty =
+      mode === 'set'
+        ? body?.target_qty !== undefined && Number.isFinite(body.target_qty)
+        : body?.delta_qty !== undefined && Number.isFinite(body.delta_qty);
+    if (!body?.item_id?.trim() || !body.location_id?.trim() || !hasQty) {
       return c.json(
-        { code: 'VALIDATION_ERROR', message: 'ID barang, lokasi, dan selisih kuantitas wajib diisi.', request_id: reqId },
+        { code: 'VALIDATION_ERROR', message: 'Barang, lokasi, dan kuantitas penyesuaian wajib diisi.', request_id: reqId },
         422,
       );
     }
-    const key = `${body.item_id.trim()}:${body.location_id.trim()}`;
-    const existing = inventory.balances.get(key) ?? {
-      key,
+    const res = inventory.adjustStock({
       itemId: body.item_id.trim(),
       locationId: body.location_id.trim(),
-      onHand: 0,
-      reserved: 0,
-    };
-    existing.onHand = Math.max(0, existing.onHand + Math.trunc(body.delta_qty ?? 0));
-    inventory.balances.set(key, existing);
-    inventory.moves.push({
-      id: crypto.randomUUID(),
-      eventKey: `opname:${key}:${Date.now()}`,
-      itemId: existing.itemId,
-      locationId: existing.locationId,
-      kind: 'opname',
-      deltaQty: Math.trunc(body.delta_qty ?? 0),
+      mode,
+      targetQty: body.target_qty,
+      deltaQty: body.delta_qty,
+      reason: body.reason?.trim() || 'Penyesuaian stok / opname',
+      actorId: actor.user.id,
+      actorName: actor.user.displayName,
     });
-    return c.json({ balance: existing }, 201);
+    if (res.error) {
+      return c.json({ code: 'CONFLICT', message: res.error, request_id: reqId }, 409);
+    }
+    const notified = notifyLowStockIfNeeded();
+    return c.json({ balance: res.balance, move: res.move, low_stock_notified: notified.length }, 201);
   });
 
   // 9. Reconciliation (Rekonsiliasi)

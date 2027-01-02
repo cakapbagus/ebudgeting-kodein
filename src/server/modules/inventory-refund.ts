@@ -15,6 +15,10 @@ export interface StockMove {
   locationId: string;
   kind: 'purchase_in' | 'handover_out' | 'transfer_in' | 'transfer_out' | 'opname';
   deltaQty: number;
+  reason?: string;
+  actorId?: string;
+  actorName?: string;
+  createdAt?: string;
 }
 
 export interface RefundRecord {
@@ -38,6 +42,8 @@ export interface RefundReceiptRecord {
   verifiedOn?: string;
 }
 
+export type InventoryLocationKind = 'warehouse' | 'room' | 'staff_custody';
+
 export interface InventoryItemMaster {
   id: string;
   code: string;
@@ -49,13 +55,23 @@ export interface InventoryItemMaster {
   condition?: string;
   pic?: string;
   qrCode: string;
+  archived?: boolean;
+  lowStockNotified?: boolean;
 }
 
 export interface InventoryLocationMaster {
   id: string;
   code: string;
   name: string;
-  kind: 'warehouse' | 'room';
+  kind: InventoryLocationKind;
+  pic?: string;
+  notes?: string;
+  archived?: boolean;
+}
+
+function normalizeLabel(value: string | undefined, fallback: string): string {
+  const cleaned = (value ?? '').trim().replace(/\s+/g, ' ');
+  return cleaned || fallback;
 }
 
 export class InventoryRefundService {
@@ -88,49 +104,223 @@ export class InventoryRefundService {
       id,
       code,
       name: input.name.trim(),
-      category: input.category.trim() || 'Umum',
-      unit: input.unit.trim() || 'unit',
+      category: normalizeLabel(input.category, 'Umum'),
+      unit: normalizeLabel(input.unit, 'unit'),
       kind: input.kind,
       minStock: Math.max(0, Math.trunc(input.minStock ?? 0)),
-      condition: input.condition?.trim(),
-      pic: input.pic?.trim(),
+      condition: input.condition?.trim() || undefined,
+      pic: input.pic?.trim() || undefined,
       qrCode: `KDN-INV:${code}`,
+      archived: existing?.archived ?? false,
+      lowStockNotified: existing?.lowStockNotified ?? false,
     };
     this.items.set(item.id, item);
     return item;
   }
 
+  updateItem(
+    idOrCode: string,
+    patch: {
+      name?: string;
+      category?: string;
+      unit?: string;
+      kind?: 'consumable' | 'asset';
+      minStock?: number;
+      condition?: string;
+      pic?: string;
+      archived?: boolean;
+    },
+  ): { item?: InventoryItemMaster; error?: string } {
+    const key = idOrCode.trim().toUpperCase();
+    const item = this.items.get(idOrCode.trim()) ?? this.items.get(key);
+    if (!item) return { error: 'Master barang tidak ditemukan.' };
+    if (patch.archived === true && !item.archived) {
+      const total = this.getItemTotalOnHand(item.code);
+      if (total > 0) {
+        return {
+          error: `Barang "${item.name}" masih memiliki saldo stok ${total} ${item.unit}. Nolkan atau mutasikan stok terlebih dahulu sebelum mengarsipkan.`,
+        };
+      }
+    }
+    if (patch.name !== undefined && patch.name.trim()) item.name = patch.name.trim();
+    if (patch.category !== undefined) item.category = normalizeLabel(patch.category, 'Umum');
+    if (patch.unit !== undefined) item.unit = normalizeLabel(patch.unit, 'unit');
+    if (patch.kind !== undefined) item.kind = patch.kind;
+    if (patch.minStock !== undefined && Number.isFinite(patch.minStock)) {
+      item.minStock = Math.max(0, Math.trunc(patch.minStock));
+    }
+    if (patch.condition !== undefined) item.condition = patch.condition.trim() || undefined;
+    if (patch.pic !== undefined) item.pic = patch.pic.trim() || undefined;
+    if (patch.archived !== undefined) item.archived = patch.archived;
+    return { item };
+  }
+
   registerLocation(input: {
     code: string;
     name: string;
-    kind: 'warehouse' | 'room';
+    kind: InventoryLocationKind;
+    pic?: string;
+    notes?: string;
   }): InventoryLocationMaster {
     const code = input.code.trim().toUpperCase();
+    const existing = this.locations.get(code);
     const loc: InventoryLocationMaster = {
       id: code,
       code,
       name: input.name.trim(),
       kind: input.kind,
+      pic: input.pic?.trim() || undefined,
+      notes: input.notes?.trim() || undefined,
+      archived: existing?.archived ?? false,
     };
     this.locations.set(loc.id, loc);
     return loc;
   }
 
+  updateLocation(
+    idOrCode: string,
+    patch: {
+      name?: string;
+      kind?: InventoryLocationKind;
+      pic?: string;
+      notes?: string;
+      archived?: boolean;
+    },
+  ): { location?: InventoryLocationMaster; error?: string } {
+    const key = idOrCode.trim().toUpperCase();
+    const loc = this.locations.get(idOrCode.trim()) ?? this.locations.get(key);
+    if (!loc) return { error: 'Master lokasi tidak ditemukan.' };
+    if (patch.archived === true && !loc.archived) {
+      const total = this.getLocationTotalOnHand(loc.code);
+      if (total > 0) {
+        return {
+          error: `Lokasi "${loc.name}" masih menyimpan ${total} unit barang. Mutasikan atau nolkan stok terlebih dahulu sebelum mengarsipkan.`,
+        };
+      }
+    }
+    const nextKind = patch.kind ?? loc.kind;
+    const nextPic = patch.pic !== undefined ? patch.pic.trim() || undefined : loc.pic;
+    if (nextKind === 'staff_custody' && !nextPic) {
+      return { error: 'Nama staf pemegang (PIC) wajib diisi untuk lokasi bertipe Dipegang Staf.' };
+    }
+    if (patch.name !== undefined && patch.name.trim()) loc.name = patch.name.trim();
+    loc.kind = nextKind;
+    loc.pic = nextPic;
+    if (patch.notes !== undefined) loc.notes = patch.notes.trim() || undefined;
+    if (patch.archived !== undefined) loc.archived = patch.archived;
+    return { location: loc };
+  }
+
+  getItemTotalOnHand(itemIdOrCode: string): number {
+    const upper = itemIdOrCode.trim().toUpperCase();
+    let total = 0;
+    for (const bal of this.balances.values()) {
+      if (bal.itemId === itemIdOrCode || bal.itemId.toUpperCase() === upper) {
+        total += bal.onHand;
+      }
+    }
+    return total;
+  }
+
+  getLocationTotalOnHand(locationIdOrCode: string): number {
+    const upper = locationIdOrCode.trim().toUpperCase();
+    let total = 0;
+    for (const bal of this.balances.values()) {
+      if (bal.locationId === locationIdOrCode || bal.locationId.toUpperCase() === upper) {
+        total += bal.onHand;
+      }
+    }
+    return total;
+  }
+
   getLowStockAlerts(): Array<{ item: InventoryItemMaster; totalOnHand: number }> {
     const alerts: Array<{ item: InventoryItemMaster; totalOnHand: number }> = [];
     for (const item of this.items.values()) {
-      if (item.minStock <= 0) continue;
-      let total = 0;
-      for (const bal of this.balances.values()) {
-        if (bal.itemId === item.code || bal.itemId === item.id) {
-          total += bal.onHand;
-        }
-      }
-      if (total <= item.minStock) {
+      if (item.archived || item.minStock <= 0) continue;
+      const total = this.getItemTotalOnHand(item.code);
+      if (total < item.minStock) {
         alerts.push({ item, totalOnHand: total });
       }
     }
     return alerts;
+  }
+
+  /**
+   * Evaluasi transisi stok minimum untuk notifikasi anti-spam:
+   * - Memicu sekali ketika totalOnHand < minStock (dan minStock > 0, tidak diarsip).
+   * - Reset otomatis ketika totalOnHand >= minStock agar kejadian berikutnya bisa memicu lagi.
+   */
+  evaluateLowStockTransitions(): Array<{ item: InventoryItemMaster; totalOnHand: number }> {
+    const triggered: Array<{ item: InventoryItemMaster; totalOnHand: number }> = [];
+    for (const item of this.items.values()) {
+      if (item.archived || item.minStock <= 0) {
+        item.lowStockNotified = false;
+        continue;
+      }
+      const total = this.getItemTotalOnHand(item.code);
+      if (total < item.minStock) {
+        if (!item.lowStockNotified) {
+          item.lowStockNotified = true;
+          triggered.push({ item, totalOnHand: total });
+        }
+      } else if (item.lowStockNotified) {
+        item.lowStockNotified = false;
+      }
+    }
+    return triggered;
+  }
+
+  adjustStock(input: {
+    itemId: string;
+    locationId: string;
+    mode: 'set' | 'delta';
+    targetQty?: number;
+    deltaQty?: number;
+    reason?: string;
+    actorId?: string;
+    actorName?: string;
+  }): { balance?: StockBalance; move?: StockMove; error?: string } {
+    const itemKey = input.itemId.trim();
+    const locKey = input.locationId.trim();
+    if (!itemKey || !locKey) {
+      return { error: 'Barang dan lokasi wajib dipilih.' };
+    }
+    const loc = this.locations.get(locKey) ?? this.locations.get(locKey.toUpperCase());
+    if (loc?.archived) {
+      return { error: `Lokasi "${loc.name}" sudah diarsipkan dan tidak dapat menerima penyesuaian stok.` };
+    }
+    const bal = this.getOrCreateBalance(itemKey, locKey);
+    let nextOnHand: number;
+    let delta: number;
+    if (input.mode === 'set') {
+      if (input.targetQty === undefined || !Number.isFinite(input.targetQty) || input.targetQty < 0) {
+        return { error: 'Stok fisik aktual harus berupa angka 0 atau lebih.' };
+      }
+      nextOnHand = Math.trunc(input.targetQty);
+      delta = nextOnHand - bal.onHand;
+    } else {
+      if (input.deltaQty === undefined || !Number.isFinite(input.deltaQty)) {
+        return { error: 'Selisih kuantitas tidak valid.' };
+      }
+      delta = Math.trunc(input.deltaQty);
+      nextOnHand = Math.max(0, bal.onHand + delta);
+      delta = nextOnHand - bal.onHand;
+    }
+    bal.onHand = nextOnHand;
+    const move: StockMove = {
+      id: crypto.randomUUID(),
+      eventKey: `opname:${bal.key}:${Date.now()}`,
+      itemId: bal.itemId,
+      locationId: bal.locationId,
+      kind: 'opname',
+      deltaQty: delta,
+      reason: input.reason?.trim() || undefined,
+      actorId: input.actorId,
+      actorName: input.actorName,
+      createdAt: new Date().toISOString(),
+    };
+    this.moves.push(move);
+    return { balance: bal, move };
   }
 
   transferStock(input: {
@@ -139,6 +329,8 @@ export class InventoryRefundService {
     toLocationId: string;
     qty: number;
     reason?: string;
+    actorId?: string;
+    actorName?: string;
   }): { ok?: true; error?: string } {
     if (input.fromLocationId === input.toLocationId) {
       return { error: 'Lokasi asal dan tujuan tidak boleh sama.' };
@@ -146,11 +338,18 @@ export class InventoryRefundService {
     if (input.qty <= 0) {
       return { error: 'Kuantitas mutasi harus positif.' };
     }
+    const toLoc =
+      this.locations.get(input.toLocationId) ??
+      this.locations.get(input.toLocationId.toUpperCase());
+    if (toLoc?.archived) {
+      return { error: `Lokasi tujuan "${toLoc.name}" sudah diarsipkan.` };
+    }
     const fromBal = this.getOrCreateBalance(input.itemId, input.fromLocationId);
     if (fromBal.onHand < input.qty) {
       return { error: 'Stok pada lokasi asal tidak mencukupi untuk mutasi.' };
     }
     const toBal = this.getOrCreateBalance(input.itemId, input.toLocationId);
+    const nowIso = new Date().toISOString();
     const ev = `xfer:${input.itemId}:${Date.now()}`;
     fromBal.onHand -= input.qty;
     toBal.onHand += input.qty;
@@ -162,6 +361,10 @@ export class InventoryRefundService {
         locationId: input.fromLocationId,
         kind: 'transfer_out',
         deltaQty: -input.qty,
+        reason: input.reason?.trim() || `Mutasi ke ${input.toLocationId}`,
+        actorId: input.actorId,
+        actorName: input.actorName,
+        createdAt: nowIso,
       },
       {
         id: crypto.randomUUID(),
@@ -170,6 +373,10 @@ export class InventoryRefundService {
         locationId: input.toLocationId,
         kind: 'transfer_in',
         deltaQty: input.qty,
+        reason: input.reason?.trim() || `Mutasi dari ${input.fromLocationId}`,
+        actorId: input.actorId,
+        actorName: input.actorName,
+        createdAt: nowIso,
       },
     );
     return { ok: true };
@@ -216,6 +423,7 @@ export class InventoryRefundService {
     }
 
     const bal = this.getOrCreateBalance(input.itemId, input.locationId);
+    const nowIso = new Date().toISOString();
     bal.onHand += input.receivedNowQty;
     this.moves.push({
       id: crypto.randomUUID(),
@@ -224,6 +432,8 @@ export class InventoryRefundService {
       locationId: input.locationId,
       kind: 'purchase_in',
       deltaQty: input.receivedNowQty,
+      reason: `Penerimaan pembelian (${input.paymentId})`,
+      createdAt: nowIso,
     });
 
     if (input.handoverToApplicant) {
@@ -238,6 +448,8 @@ export class InventoryRefundService {
         locationId: input.locationId,
         kind: 'handover_out',
         deltaQty: -input.receivedNowQty,
+        reason: `Serah terima langsung (${input.paymentId})`,
+        createdAt: nowIso,
       });
     }
 
@@ -419,6 +631,8 @@ export class InventoryRefundService {
       locationId: input.locationId,
       kind: 'handover_out',
       deltaQty: -input.qty,
+      reason: 'Serah terima stok penuh',
+      createdAt: new Date().toISOString(),
     });
     this.processedEvents.add(input.eventKey);
     return { ok: true };

@@ -71,6 +71,13 @@
       "when": 1798802487176,
       "tag": "0009_mfa_passkeys_and_challenges",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798802487177,
+      "tag": "0010_inventory_rework",
+      "breakpoints": true
     }
   ]
 }
