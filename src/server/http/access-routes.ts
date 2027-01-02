@@ -24,18 +24,15 @@ import {
 } from '../access/security.js';
 import { type AccessStore, SUPERADMIN_USER_ID } from '../access/store.js';
 
-const loginSchema = z.object({
-  identifier: z.string().trim().min(1),
-  password: z.string().min(1),
-});
-
-const registerSchema = z.object({
-  email: z.string().email(),
-  display_name: z.string().trim().min(1).max(100),
-  password: z.string().min(MIN_PASSWORD_LENGTH),
-  username: z.string().trim().max(40).optional(),
-  requested_role: z.enum(ROLES).optional(),
-});
+const loginSchema = z
+  .object({
+    username: z.string().trim().min(1).optional(),
+    identifier: z.string().trim().min(1).optional(),
+    password: z.string().min(1),
+  })
+  .refine((data) => Boolean(data.username || data.identifier), {
+    message: 'Username wajib diisi.',
+  });
 
 const googleAuthSchema = googleTokensSchema.partial().extend({
   email: z.string().email().optional(),
@@ -45,6 +42,7 @@ const googleAuthSchema = googleTokensSchema.partial().extend({
 
 const updateUsernameSchema = z.object({
   username: z.string().trim().min(3).max(40),
+  password: z.string().min(MIN_PASSWORD_LENGTH).optional(),
 });
 
 const approveUserSchema = z.object({
@@ -228,14 +226,15 @@ export function createAccessRoutes(
       return c.json(
         {
           code: 'VALIDATION_ERROR',
-          message: 'Email/username dan password wajib diisi.',
+          message: 'Username dan password wajib diisi.',
           request_id: reqId,
         },
         422,
       );
     }
 
-    const result = store.loginWithPassword(parsed.data.identifier, parsed.data.password, {
+    const loginUsername = (parsed.data.username ?? parsed.data.identifier ?? '').trim();
+    const result = store.loginWithPassword(loginUsername, parsed.data.password, {
       ip,
       userAgent,
     });
@@ -267,67 +266,6 @@ export function createAccessRoutes(
       requires_password_change: result.requiresPasswordChange,
       storage_mode: store.storageMode,
     });
-  });
-
-  router.post('/auth/register', async (c) => {
-    const reqId = c.res.headers.get('X-Request-Id') ?? '';
-    const ip = extractClientIp(c.req.raw.headers);
-    const userAgent = c.req.header('user-agent') ?? 'unknown';
-
-    const rl = failureLimiter.check(ip);
-    if (!rl.allowed) {
-      c.header('Retry-After', String(rl.retryAfterSec ?? 60));
-      return c.json(
-        { code: 'RATE_LIMITED', message: 'Terlalu banyak percobaan gagal.', request_id: reqId },
-        429,
-      );
-    }
-
-    const rawBody: unknown = await c.req.json().catch(() => null);
-    if (hasTriggeredHoneypot(rawBody)) {
-      failureLimiter.recordFailure(ip);
-      return c.json(
-        { code: 'BOT_DETECTED', message: 'Permintaan tidak valid.', request_id: reqId },
-        422,
-      );
-    }
-
-    const parsed = registerSchema.safeParse(rawBody);
-    if (!parsed.success) {
-      failureLimiter.recordFailure(ip);
-      return c.json(
-        {
-          code: 'VALIDATION_ERROR',
-          message: `Data pendaftaran tidak valid (password minimal ${MIN_PASSWORD_LENGTH} karakter).`,
-          request_id: reqId,
-        },
-        422,
-      );
-    }
-
-    const created = store.registerManual(
-      {
-        email: parsed.data.email,
-        displayName: parsed.data.display_name,
-        password: parsed.data.password,
-        username: parsed.data.username,
-        requestedRole: parsed.data.requested_role,
-      },
-      { ip, userAgent },
-    );
-    if ('error' in created) {
-      failureLimiter.recordFailure(ip);
-      return c.json({ code: 'CONFLICT', message: created.error, request_id: reqId }, 409);
-    }
-
-    failureLimiter.recordSuccess(ip);
-    return c.json(
-      {
-        user: created.user,
-        message: 'Pendaftaran berhasil. Akun Anda menunggu persetujuan admin.',
-      },
-      201,
-    );
   });
 
   router.post('/auth/google', async (c) => {
@@ -569,7 +507,8 @@ export function createAccessRoutes(
       mfa_verified: actor.mfaVerified,
       google_linked: await store.readOwnGoogleLink(actor.user),
       google_manageable: actor.user.id !== SUPERADMIN_USER_ID,
-      google_can_unlink: Boolean(actor.user.passwordHash),
+      google_can_unlink: Boolean(actor.user.username && actor.user.passwordHash),
+      has_password: Boolean(actor.user.passwordHash),
       discord_linked: Boolean(actor.user.discordId && actor.user.discordVerifiedAt),
       discord_id: actor.user.discordId ?? null,
     });
@@ -670,17 +609,29 @@ export function createAccessRoutes(
     const parsed = updateUsernameSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
       return c.json(
-        { code: 'VALIDATION_ERROR', message: 'Username harus 3–40 karakter.', request_id: reqId },
+        {
+          code: 'VALIDATION_ERROR',
+          message: `Username harus 3–40 karakter dan password minimal ${MIN_PASSWORD_LENGTH} karakter jika diisi.`,
+          request_id: reqId,
+        },
         422,
       );
     }
     const actor = c.get('actor');
-    const res = store.updateOwnUsername(actor, parsed.data.username, {
-      ip: extractClientIp(c.req.raw.headers),
-      userAgent: c.req.header('user-agent') ?? 'unknown',
-    });
+    const res = store.updateOwnUsername(
+      actor,
+      parsed.data.username,
+      {
+        ip: extractClientIp(c.req.raw.headers),
+        userAgent: c.req.header('user-agent') ?? 'unknown',
+      },
+      parsed.data.password,
+    );
     if ('error' in res) {
-      return c.json({ code: 'CONFLICT', message: res.error, request_id: reqId }, 409);
+      return c.json(
+        { code: res.validation ? 'VALIDATION_ERROR' : 'CONFLICT', message: res.error, request_id: reqId },
+        res.validation ? 422 : 409,
+      );
     }
     return c.json({ user: res.user });
   });

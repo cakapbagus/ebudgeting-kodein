@@ -8,13 +8,13 @@ function extractCookie(res: Response): string {
   return match ? `kodein_session=${match[1]}` : '';
 }
 
-describe('Registrasi Manual, Google SSO, Approval Admin & Username Opsional', () => {
-  it('registrasi manual tanpa username -> pending -> approve admin -> login email -> set username -> login username', async () => {
+describe('Google SSO, Approval Admin & Pengaturan Mandiri Username+Password', () => {
+  it('registrasi email+password dihapus; Google SSO -> pending -> approve -> atur username+password -> login username (tolak email)', async () => {
     const store = new AccessStore();
     store.seedDefaultUsers();
     const app = createApp({ accessStore: store });
 
-    // 1. Daftar manual tanpa username
+    // 1. Endpoint registrasi manual email+password tidak lagi tersedia
     const regRes = await app.request('/api/app/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -24,21 +24,26 @@ describe('Registrasi Manual, Google SSO, Approval Admin & Username Opsional', ()
         password: 'PasswordAman2027!',
       }),
     });
-    expect(regRes.status).toBe(201);
-    const regData = (await regRes.json()) as { user: { id: string; status: string; username: string | null } };
-    expect(regData.user.status).toBe('pending');
-    expect(regData.user.username).toBeNull();
+    expect(regRes.status).not.toBe(201);
 
-    // 2. Login sebelum di-approve -> 403 ACCOUNT_PENDING
-    const pendingLogin = await app.request('/api/app/auth/login', {
+    // 2. Pendaftaran mandiri melalui Google SSO -> pending
+    const googleReg = await app.request('/api/app/auth/google', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        identifier: 'calon.guru@gmail.com',
-        password: 'PasswordAman2027!',
+        email: 'calon.guru@gmail.com',
+        display_name: 'Calon Guru',
+        dev_simulation: true,
       }),
     });
-    expect(pendingLogin.status).toBe(403);
+    expect(googleReg.status).toBe(201);
+    const regData = (await googleReg.json()) as {
+      pending: boolean;
+      user: { id: string; status: string; username: string | null };
+    };
+    expect(regData.pending).toBe(true);
+    expect(regData.user.status).toBe('pending');
+    expect(regData.user.username).toBeNull();
 
     // 3. Admin menyetujui akun dengan peran utama + peran tambahan
     const invalidApproveRes = await app.request(`/api/app/pengguna/${regData.user.id}/approve`, {
@@ -72,36 +77,64 @@ describe('Registrasi Manual, Google SSO, Approval Admin & Username Opsional', ()
     expect(approveRes.status).toBe(200);
     expect((await approveRes.json()).user.roles).toEqual(['staff', 'pic_project']);
 
-    // 4. Login pakai email -> berhasil
-    const emailLogin = await app.request('/api/app/auth/login', {
+    // 4. Masuk lewat Google SSO -> dapat sesi
+    const googleLogin = await app.request('/api/app/auth/google', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        identifier: 'calon.guru@gmail.com',
-        password: 'PasswordAman2027!',
+        email: 'calon.guru@gmail.com',
+        dev_simulation: true,
       }),
     });
-    expect(emailLogin.status).toBe(200);
-    const cookie = extractCookie(emailLogin);
+    expect(googleLogin.status).toBe(200);
+    const cookie = extractCookie(googleLogin);
 
-    // 5. User menyetel username opsional di menu Akun
-    const setUsernameRes = await app.request('/api/app/akun/username', {
+    // 5. Sebelum punya username+password, tidak boleh melepas Google & wajib isi password saat set username
+    const unlinkDenied = await app.request('/api/app/akun/google', {
+      method: 'DELETE',
+      headers: { Cookie: cookie },
+    });
+    expect(unlinkDenied.status).toBe(409);
+
+    const setUsernameNoPw = await app.request('/api/app/akun/username', {
       method: 'PATCH',
       headers: { Cookie: cookie, 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: 'calonguru' }),
     });
+    expect(setUsernameNoPw.status).toBe(422);
+
+    const setUsernameRes = await app.request('/api/app/akun/username', {
+      method: 'PATCH',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'calonguru', password: 'PasswordAman2027!' }),
+    });
     expect(setUsernameRes.status).toBe(200);
 
-    // 6. Kini bisa login pakai username
+    // 6. Login pakai email ditolak; login pakai username berhasil
+    const emailLogin = await app.request('/api/app/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'calon.guru@gmail.com',
+        password: 'PasswordAman2027!',
+      }),
+    });
+    expect(emailLogin.status).toBe(401);
+
     const usernameLogin = await app.request('/api/app/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        identifier: 'calonguru',
+        username: 'calonguru',
         password: 'PasswordAman2027!',
       }),
     });
     expect(usernameLogin.status).toBe(200);
+
+    const accountRes = await app.request('/api/app/akun', { headers: { Cookie: cookie } });
+    const accountData = (await accountRes.json()) as { has_password: boolean; google_can_unlink: boolean };
+    expect(accountData.has_password).toBe(true);
+    expect(accountData.google_can_unlink).toBe(true);
 
     const userPath = `/api/app/pengguna/${regData.user.id}`;
     const adminHeaders = { Authorization: 'Bearer tok-admin', 'Content-Type': 'application/json' };

@@ -617,12 +617,15 @@ export class AccessStore {
         code: 'INVALID_CREDENTIAL' | 'ACCOUNT_INACTIVE' | 'ACCOUNT_PENDING' | 'ACCOUNT_REJECTED';
       } {
     const normalized = identifier.trim().toLowerCase();
+    if (normalized.includes('@')) {
+      return {
+        error: 'Login dengan email tidak didukung. Gunakan username atau masuk dengan Google SSO.',
+        code: 'INVALID_CREDENTIAL',
+      };
+    }
     const superCfg = this.getSuperadminConfig();
 
-    if (
-      superCfg &&
-      (normalized === superCfg.email || normalized === 'superadmin')
-    ) {
+    if (superCfg && normalized === 'superadmin') {
       if (!verifyPassword(password, superCfg.passwordHash)) {
         this.forensicAudit.append({
           actorId: SUPERADMIN_USER_ID,
@@ -635,7 +638,7 @@ export class AccessStore {
           userAgent: meta?.userAgent,
           afterSummary: { reason: 'invalid_password' },
         });
-        return { error: 'Email/username atau password salah.', code: 'INVALID_CREDENTIAL' };
+        return { error: 'Username atau password salah.', code: 'INVALID_CREDENTIAL' };
       }
 
       const profile = this.buildSuperadminProfile(superCfg.email);
@@ -662,9 +665,7 @@ export class AccessStore {
     }
 
     const user = [...this.users.values()].find(
-      (u) =>
-        u.email.toLowerCase() === normalized ||
-        (Boolean(u.username) && u.username!.toLowerCase() === normalized),
+      (u) => Boolean(u.username) && u.username!.toLowerCase() === normalized,
     );
 
     if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
@@ -1094,8 +1095,8 @@ export class AccessStore {
       const owner = await this.googleIdentityOwner(identity);
       if (owner && owner !== user.id) return duplicate;
     }
-    if (!linked && !user.passwordHash) {
-      return { error: 'Akun harus memiliki kata sandi sebelum melepas tautan Google.' };
+    if (!linked && (!user.username || !user.passwordHash)) {
+      return { error: 'Akun harus memiliki username dan kata sandi sebelum melepas tautan Google.' };
     }
     if (this.persistence) {
       const result = await this.persistence.writeGoogleLink(user, identity?.subject ?? null);
@@ -1148,13 +1149,22 @@ export class AccessStore {
     actor: ActorContext,
     rawUsername: string,
     meta?: RequestMeta,
-  ): { user: ReturnType<AccessStore['toSafeUser']> } | { error: string } {
+    newPassword?: string,
+  ): { user: ReturnType<AccessStore['toSafeUser']> } | { error: string; validation?: boolean } {
     if (actor.user.id === SUPERADMIN_USER_ID) {
       return { error: 'Username superadmin tidak dapat diubah.' };
     }
     const username = rawUsername.trim().toLowerCase();
     if (username.length < 3 || username.length > 40 || username.includes('@') || username === 'superadmin') {
-      return { error: 'Username harus 3–40 karakter, tanpa @, dan tidak boleh superadmin.' };
+      return { error: 'Username harus 3–40 karakter, tanpa @, dan tidak boleh superadmin.', validation: true };
+    }
+    if (!actor.user.passwordHash) {
+      if (!newPassword || newPassword.length < MIN_PASSWORD_LENGTH) {
+        return {
+          error: `Mengatur username wajib disertai pembuatan password minimal ${MIN_PASSWORD_LENGTH} karakter.`,
+          validation: true,
+        };
+      }
     }
     const dup = [...this.users.values()].find(
       (u) => u.id !== actor.user.id && u.username && u.username.toLowerCase() === username,
@@ -1162,8 +1172,12 @@ export class AccessStore {
     if (dup) {
       return { error: 'Username sudah digunakan pengguna lain.' };
     }
-    const before = { username: actor.user.username ?? null };
+    const before = { username: actor.user.username ?? null, has_password: Boolean(actor.user.passwordHash) };
     actor.user.username = username;
+    if (!actor.user.passwordHash && newPassword) {
+      actor.user.passwordHash = hashPassword(newPassword);
+      actor.user.mustChangePassword = false;
+    }
     this.persistence?.persistUser(actor.user);
     this.forensicAudit.append({
       actorId: actor.user.id,
@@ -1175,7 +1189,7 @@ export class AccessStore {
       ip: meta?.ip,
       userAgent: meta?.userAgent,
       beforeSummary: before,
-      afterSummary: { username },
+      afterSummary: { username, has_password: Boolean(actor.user.passwordHash) },
     });
     return { user: this.toSafeUser(actor.user) };
   }

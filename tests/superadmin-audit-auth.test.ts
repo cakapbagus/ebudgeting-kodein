@@ -36,7 +36,7 @@ describe('Superadmin via ENV, Auth Login/TOTP, User Management & Forensic Audit'
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '10.0.0.5' },
         body: JSON.stringify({
-          identifier: 'superadmin@sekolah.sch.id',
+          username: 'superadmin',
           password: 'wrong-password',
         }),
       });
@@ -47,7 +47,7 @@ describe('Superadmin via ENV, Auth Login/TOTP, User Management & Forensic Audit'
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '10.0.0.5' },
         body: JSON.stringify({
-          identifier: 'superadmin@sekolah.sch.id',
+          username: 'superadmin',
           password: 'SuperSecret2027!',
         }),
       });
@@ -109,27 +109,28 @@ describe('Superadmin via ENV, Auth Login/TOTP, User Management & Forensic Audit'
       };
       expect(created.temp_password.length).toBeGreaterThanOrEqual(10);
 
-      for (const { email, optionalFields } of [
-        { email: 'tanpa.profil@sekolah.sch.id', optionalFields: {} },
+      for (const { email, username, optionalFields } of [
+        { email: 'tanpa.profil@sekolah.sch.id', username: 'tanpa.profil', optionalFields: {} },
         {
           email: 'profil.kosong@sekolah.sch.id',
-          optionalFields: { username: '  ', display_name: '  ' },
+          username: 'profil.kosong',
+          optionalFields: { display_name: '  ' },
         },
       ]) {
         const response = await app.request('/api/app/pengguna', {
           method: 'POST',
           headers: { Cookie: cookie, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, roles: ['staff'], ...optionalFields }),
+          body: JSON.stringify({ email, username, roles: ['staff'], ...optionalFields }),
         });
         expect(response.status).toBe(201);
         const account = await response.json();
-        expect(account.user.username).toBeFalsy();
+        expect(account.user.username).toBe(username);
         expect(account.user.display_name).toBe(email.split('@')[0]);
 
         const login = await app.request('/api/app/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ identifier: email, password: account.temp_password }),
+          body: JSON.stringify({ username, password: account.temp_password }),
         });
         expect(login.status).toBe(200);
         const loginData = await login.json();

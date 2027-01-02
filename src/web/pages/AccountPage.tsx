@@ -1,5 +1,6 @@
 import { hasRolePermission, type RoleCode } from '@shared/permissions';
 import { useEffect, useState } from 'react';
+import { PasswordInput } from '../components/PasswordInput';
 import { apiJson, formatRupiah } from '../lib/format';
 
 interface DelegationRow {
@@ -32,6 +33,7 @@ interface AccountProfile {
   google_linked: boolean;
   google_manageable: boolean;
   google_can_unlink: boolean;
+  has_password: boolean;
   discord_linked?: boolean;
   discord_id?: string | null;
   mfa_verified: boolean;
@@ -43,9 +45,17 @@ const googleLinkKey = 'kodein.google-link';
 export function AccountPage() {
   const [profile, setProfile] = useState<AccountProfile | null>(null);
   const [username, setUsername] = useState('');
+  const [setupPassword, setSetupPassword] = useState('');
+  const [confirmSetupPassword, setConfirmSetupPassword] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwError, setPwError] = useState('');
+  const [pwMessage, setPwMessage] = useState('');
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleError, setGoogleError] = useState('');
   const [googleMessage, setGoogleMessage] = useState('');
@@ -176,25 +186,84 @@ export function AccountPage() {
     e.preventDefault();
     setError('');
     setMessage('');
+    if (profile && !profile.has_password) {
+      if (setupPassword.length < 8) {
+        setError('Password minimal 8 karakter.');
+        return;
+      }
+      if (setupPassword !== confirmSetupPassword) {
+        setError('Password dan konfirmasi password harus sama.');
+        return;
+      }
+    }
     setSaving(true);
     try {
+      const payload: { username: string; password?: string } = { username };
+      if (profile && !profile.has_password) {
+        payload.password = setupPassword;
+      }
       const res = await fetch('/api/app/akun/username', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ username }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) {
         setError(data.message ?? 'Gagal menyimpan username.');
         return;
       }
-      setMessage('Username berhasil disimpan. Anda kini bisa masuk menggunakan username ini.');
+      setSetupPassword('');
+      setConfirmSetupPassword('');
+      setMessage(
+        profile && !profile.has_password
+          ? 'Username dan password berhasil disimpan. Anda kini bisa masuk menggunakan username ini.'
+          : 'Username berhasil disimpan. Anda kini bisa masuk menggunakan username ini.',
+      );
       await loadAccount();
     } catch {
       setError('Gagal terhubung ke server.');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleChangePassword(e: React.FormEvent) {
+    e.preventDefault();
+    setPwError('');
+    setPwMessage('');
+    if (newPassword.length < 8) {
+      setPwError('Password baru minimal 8 karakter.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPwError('Password baru dan konfirmasi harus sama.');
+      return;
+    }
+    setPwSaving(true);
+    try {
+      const res = await fetch('/api/app/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setPwError(data.message ?? 'Gagal mengubah password.');
+        return;
+      }
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPwMessage('Password berhasil diperbarui.');
+    } catch {
+      setPwError('Gagal terhubung ke server.');
+    } finally {
+      setPwSaving(false);
     }
   }
 
@@ -249,8 +318,8 @@ export function AccountPage() {
             <p className="text-xs text-[#52656D]">
               {profile.google_linked
                 ? profile.google_can_unlink
-                  ? 'Setelah tautan dilepas, masuk dengan kata sandi akun Anda.'
-                  : 'Akun memerlukan kata sandi sebelum tautan Google dapat dilepas.'
+                  ? 'Setelah tautan dilepas, masuk dengan username dan kata sandi akun Anda.'
+                  : 'Akun memerlukan username dan kata sandi sebelum tautan Google dapat dilepas.'
                 : 'Pilih akun Google yang belum tertaut ke akun aplikasi lain.'}
             </p>
             <button
@@ -271,9 +340,13 @@ export function AccountPage() {
         onSubmit={handleSaveUsername}
         className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-3"
       >
-        <h2 className="text-sm font-semibold text-[#172D36]">Username (Opsional)</h2>
+        <h2 className="text-sm font-semibold text-[#172D36]">
+          {profile.has_password ? 'Username Login' : 'Atur Username & Password Login'}
+        </h2>
         <p className="text-xs text-[#52656D]">
-          Jika disetel, Anda dapat masuk menggunakan username selain email.
+          {profile.has_password
+            ? 'Gunakan username ini bersama password untuk masuk tanpa Google SSO.'
+            : 'Untuk masuk tanpa Google SSO, atur username sekaligus password (minimal 8 karakter).'}
         </p>
         {error && (
           <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
@@ -285,26 +358,130 @@ export function AccountPage() {
             {message}
           </div>
         )}
-        <div className="flex gap-2">
-          <input
-            type="text"
-            required
-            minLength={3}
-            maxLength={40}
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            placeholder="mis. budi.staf"
-            className="flex-1 rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm"
-          />
+        <div className="space-y-3">
+          <div>
+            <label htmlFor="account-username" className="block text-xs font-medium text-[#172D36] mb-1">
+              Username
+            </label>
+            <input
+              id="account-username"
+              type="text"
+              required
+              minLength={3}
+              maxLength={40}
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="mis. budi.staf"
+              className="w-full rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm"
+            />
+          </div>
+          {!profile.has_password && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="setup-password" className="block text-xs font-medium text-[#172D36] mb-1">
+                  Password (min. 8 karakter)
+                </label>
+                <PasswordInput
+                  id="setup-password"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={setupPassword}
+                  onChange={(e) => setSetupPassword(e.target.value)}
+                />
+              </div>
+              <div>
+                <label htmlFor="confirm-setup-password" className="block text-xs font-medium text-[#172D36] mb-1">
+                  Konfirmasi Password
+                </label>
+                <PasswordInput
+                  id="confirm-setup-password"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={confirmSetupPassword}
+                  onChange={(e) => setConfirmSetupPassword(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
           <button
             type="submit"
             disabled={saving}
-            className="rounded-lg bg-[#00645C] text-white px-4 py-2 text-sm font-medium hover:bg-[#004F48]"
+            className="rounded-lg bg-[#00645C] text-white px-4 py-2 text-sm font-medium hover:bg-[#004F48] disabled:opacity-60"
           >
-            {saving ? 'Menyimpan...' : 'Simpan'}
+            {saving ? 'Menyimpan...' : profile.has_password ? 'Simpan Username' : 'Simpan Username & Password'}
           </button>
         </div>
       </form>
+
+      {profile.has_password && profile.id !== 'superadmin' && (
+        <form
+          onSubmit={handleChangePassword}
+          className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-3"
+        >
+          <h2 className="text-sm font-semibold text-[#172D36]">Ubah Password</h2>
+          {pwError && (
+            <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
+              {pwError}
+            </div>
+          )}
+          {pwMessage && (
+            <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-800">
+              {pwMessage}
+            </div>
+          )}
+          <div className="space-y-3">
+            <div>
+              <label htmlFor="current-password" className="block text-xs font-medium text-[#172D36] mb-1">
+                Password Saat Ini
+              </label>
+              <PasswordInput
+                id="current-password"
+                required
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+              />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="new-password" className="block text-xs font-medium text-[#172D36] mb-1">
+                  Password Baru (min. 8 karakter)
+                </label>
+                <PasswordInput
+                  id="new-password"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                />
+              </div>
+              <div>
+                <label htmlFor="confirm-new-password" className="block text-xs font-medium text-[#172D36] mb-1">
+                  Konfirmasi Password Baru
+                </label>
+                <PasswordInput
+                  id="confirm-new-password"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={pwSaving}
+              className="rounded-lg bg-[#00645C] text-white px-4 py-2 text-sm font-medium hover:bg-[#004F48] disabled:opacity-60"
+            >
+              {pwSaving ? 'Menyimpan...' : 'Ubah Password'}
+            </button>
+          </div>
+        </form>
+      )}
 
       {hasRolePermission(profile.active_role as RoleCode, 'delegation.manage') && (
         <section className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-4">

@@ -196,7 +196,7 @@ function AppShell({
   };
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-[#F4F7F8] text-[#172D36]">
+    <div className="min-h-screen overflow-x-clip bg-[#F4F7F8] text-[#172D36]">
       {!online && (
         <div
           role="alert"
@@ -234,7 +234,7 @@ function AppShell({
       </header>
 
       <div className="mx-auto flex w-full max-w-[1440px]">
-        <aside className="hidden min-h-screen w-[232px] shrink-0 flex-col justify-between border-r border-[#D9E2E5] bg-white p-4 lg:flex">
+        <aside className="sticky top-0 hidden h-screen w-[232px] shrink-0 flex-col justify-between overflow-y-auto border-r border-[#D9E2E5] bg-white p-4 lg:flex">
           <div>
             <div className="mb-4">
               <p className="text-base font-semibold text-[#00645C]">Anggaran Sekolah</p>

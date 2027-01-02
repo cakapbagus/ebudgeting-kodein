@@ -33,18 +33,12 @@ const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const HAS_REAL_SUPABASE = Boolean(SUPABASE_URL && !SUPABASE_URL.includes('your-project'));
 
 export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [identifier, setIdentifier] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [honeypot, setHoneypot] = useState('');
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [loading, setLoading] = useState(false);
-
-  const [regEmail, setRegEmail] = useState('');
-  const [regName, setRegName] = useState('');
-  const [regUsername, setRegUsername] = useState('');
-  const [regPassword, setRegPassword] = useState('');
 
   const [showDevGoogle, setShowDevGoogle] = useState(false);
   const [devGoogleEmail, setDevGoogleEmail] = useState('');
@@ -144,7 +138,7 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         signal: AbortSignal.timeout(15_000),
-        body: JSON.stringify({ identifier, password, website: honeypot }),
+        body: JSON.stringify({ username, password, website: honeypot }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -158,41 +152,6 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
           ? 'Server terlalu lama merespons. Silakan coba lagi.'
           : 'Tidak dapat terhubung ke server.',
       );
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleRegister(e: React.FormEvent) {
-    e.preventDefault();
-    setError('');
-    setInfo('');
-    setLoading(true);
-    try {
-      const res = await fetch('/api/app/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: regEmail,
-          display_name: regName,
-          username: regUsername.trim() || undefined,
-          password: regPassword,
-          website: honeypot,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.message ?? 'Gagal mendaftar.');
-        return;
-      }
-      setInfo(data.message ?? 'Pendaftaran berhasil. Menunggu persetujuan admin.');
-      setRegEmail('');
-      setRegName('');
-      setRegUsername('');
-      setRegPassword('');
-      setMode('login');
-    } catch {
-      setError('Tidak dapat terhubung ke server.');
     } finally {
       setLoading(false);
     }
@@ -413,7 +372,7 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
                 ? 'Masukkan 6 digit kode dari aplikasi authenticator atau recovery code.'
                 : needsPasswordChange
                   ? 'Buat password baru minimal 8 karakter sebelum melanjutkan.'
-                  : 'Gunakan email atau username serta password Anda.'}
+                  : 'Masuk dengan username & password atau gunakan Google SSO.'}
           </p>
         </div>
 
@@ -437,137 +396,43 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
 
         {!session?.authenticated && (
           <div className="space-y-4">
-            <div className="grid grid-cols-2 rounded-lg bg-[#F4F7F8] p-1 text-sm font-medium">
+            <form onSubmit={handleLogin} className="space-y-4">
+              <HoneypotField value={honeypot} onChange={setHoneypot} />
+              <div>
+                <label htmlFor="username" className="block text-sm font-medium text-[#172D36] mb-1">
+                  Username
+                </label>
+                <input
+                  id="username"
+                  type="text"
+                  required
+                  autoComplete="username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="Masukkan username"
+                  className="w-full rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#00645C]"
+                />
+              </div>
+              <div>
+                <label htmlFor="password" className="block text-sm font-medium text-[#172D36] mb-1">
+                  Password
+                </label>
+                <PasswordInput
+                  id="password"
+                  required
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+              </div>
               <button
-                type="button"
-                onClick={() => {
-                  setMode('login');
-                  setError('');
-                }}
-                className={`rounded-md py-1.5 ${
-                  mode === 'login' ? 'bg-white text-[#172D36] shadow-xs' : 'text-[#52656D]'
-                }`}
+                type="submit"
+                disabled={loading}
+                className="w-full rounded-lg bg-[#00645C] text-white font-medium py-2.5 text-sm hover:bg-[#004F48] disabled:opacity-60"
               >
-                Masuk
+                {loading ? 'Memproses...' : 'Masuk'}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('register');
-                  setError('');
-                }}
-                className={`rounded-md py-1.5 ${
-                  mode === 'register' ? 'bg-white text-[#172D36] shadow-xs' : 'text-[#52656D]'
-                }`}
-              >
-                Daftar
-              </button>
-            </div>
-
-            {mode === 'login' ? (
-              <form onSubmit={handleLogin} className="space-y-4">
-                <HoneypotField value={honeypot} onChange={setHoneypot} />
-                <div>
-                  <label htmlFor="identifier" className="block text-sm font-medium text-[#172D36] mb-1">
-                    Email atau Username
-                  </label>
-                  <input
-                    id="identifier"
-                    type="text"
-                    required
-                    autoComplete="username"
-                    value={identifier}
-                    onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder="nama@gmail.com atau username"
-                    className="w-full rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#00645C]"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="password" className="block text-sm font-medium text-[#172D36] mb-1">
-                    Password
-                  </label>
-                  <PasswordInput
-                    id="password"
-                    required
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full rounded-lg bg-[#00645C] text-white font-medium py-2.5 text-sm hover:bg-[#004F48] disabled:opacity-60"
-                >
-                  {loading ? 'Memproses...' : 'Masuk'}
-                </button>
-              </form>
-            ) : (
-              <form onSubmit={handleRegister} className="space-y-3">
-                <HoneypotField value={honeypot} onChange={setHoneypot} />
-                <div>
-                  <label htmlFor="reg-name" className="block text-sm font-medium text-[#172D36] mb-1">
-                    Nama Lengkap
-                  </label>
-                  <input
-                    id="reg-name"
-                    type="text"
-                    required
-                    value={regName}
-                    onChange={(e) => setRegName(e.target.value)}
-                    placeholder="Budi Santoso"
-                    className="w-full rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="reg-email" className="block text-sm font-medium text-[#172D36] mb-1">
-                    Email
-                  </label>
-                  <input
-                    id="reg-email"
-                    type="email"
-                    required
-                    value={regEmail}
-                    onChange={(e) => setRegEmail(e.target.value)}
-                    placeholder="budi@gmail.com"
-                    className="w-full rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="reg-username" className="block text-sm font-medium text-[#172D36] mb-1">
-                    Username <span className="text-xs font-normal text-[#52656D]">(opsional)</span>
-                  </label>
-                  <input
-                    id="reg-username"
-                    type="text"
-                    value={regUsername}
-                    onChange={(e) => setRegUsername(e.target.value)}
-                    placeholder="Bisa diisi nanti di menu Akun"
-                    className="w-full rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="reg-password" className="block text-sm font-medium text-[#172D36] mb-1">
-                    Password (min. 8 karakter)
-                  </label>
-                  <PasswordInput
-                    id="reg-password"
-                    required
-                    minLength={8}
-                    autoComplete="new-password"
-                    value={regPassword}
-                    onChange={(e) => setRegPassword(e.target.value)}
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full rounded-lg bg-[#00645C] text-white font-medium py-2.5 text-sm hover:bg-[#004F48] disabled:opacity-60"
-                >
-                  {loading ? 'Mendaftarkan...' : 'Daftar (Menunggu Approval Admin)'}
-                </button>
-              </form>
-            )}
+            </form>
 
             <div className="relative">
               <div className="absolute inset-0 flex items-center">
@@ -584,7 +449,7 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
               disabled={loading}
               className="w-full rounded-lg border border-[#C6D5DC] bg-white py-2.5 text-sm font-medium text-[#172D36] hover:bg-[#F4F7F8]"
             >
-              {mode === 'register' ? 'Daftar dengan Google SSO' : 'Masuk dengan Google SSO'}
+              Masuk / Daftar dengan Google SSO
             </button>
 
             {showDevGoogle && (
