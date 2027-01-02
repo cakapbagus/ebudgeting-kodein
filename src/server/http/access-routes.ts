@@ -344,6 +344,7 @@ export function createAccessRoutes(
       requires_mfa_setup: requiresMfaSetup,
       requires_mfa_verify: requiresMfaVerify,
       mfa: mfaSummary,
+      has_password: user.id === SUPERADMIN_USER_ID || Boolean(user.passwordHash),
       requires_password_change: Boolean(user.mustChangePassword),
       storage_mode: store.storageMode,
     });

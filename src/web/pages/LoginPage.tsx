@@ -8,8 +8,15 @@ import {
 import QRCode from 'qrcode';
 import { useEffect, useState } from 'react';
 import { HoneypotField } from '../components/HoneypotField';
+import { MfaStepUpModal } from '../components/MfaStepUpModal';
 import { PasswordInput } from '../components/PasswordInput';
-import { downloadRecoveryCodesTxt, formatWebAuthnError, type MfaSummary } from '../lib/mfa';
+import {
+  downloadRecoveryCodesTxt,
+  formatWebAuthnError,
+  type FreshAuthRequirement,
+  type MfaSummary,
+  parseFreshAuthRequirement,
+} from '../lib/mfa';
 
 export interface SessionInfo {
   authenticated: boolean;
@@ -34,6 +41,7 @@ export interface SessionInfo {
   requires_mfa_setup?: boolean;
   requires_mfa_verify?: boolean;
   mfa?: MfaSummary;
+  has_password?: boolean;
   requires_password_change?: boolean;
   storage_mode?: 'memory' | 'postgres';
 }
@@ -53,6 +61,7 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [loading, setLoading] = useState(false);
+  const [setupReauth, setSetupReauth] = useState<FreshAuthRequirement | null>(null);
 
   const [showDevGoogle, setShowDevGoogle] = useState(false);
   const [devGoogleEmail, setDevGoogleEmail] = useState('');
@@ -125,8 +134,10 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
 
   // Handle Supabase OAuth callback hash (#access_token=...)
   useEffect(() => {
-    if (!window.location.hash.includes('access_token=')) return;
     const params = new URLSearchParams(window.location.hash.slice(1));
+    if (!params.has('access_token') && !params.has('error')) return;
+    const reauth = sessionStorage.getItem('kodein.google-mfa-setup') === 'pending';
+    sessionStorage.removeItem('kodein.google-mfa-setup');
     const accessToken = params.get('access_token');
     const providerToken = params.get('provider_token');
     window.history.replaceState(null, '', window.location.pathname);
@@ -144,16 +155,24 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
       setLoading(true);
       setError('');
       try {
-        const res = await fetch('/api/app/auth/google', {
+        const res = await fetch(reauth ? '/api/app/auth/mfa/reauth' : '/api/app/auth/google', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           signal: AbortSignal.timeout(15_000),
-          body: JSON.stringify({ access_token: accessToken, provider_token: providerToken }),
+          body: JSON.stringify({
+            ...(reauth ? { method: 'google' } : {}),
+            access_token: accessToken,
+            provider_token: providerToken,
+          }),
         });
         const data = await res.json();
         if (!res.ok) {
-          setError(data.message ?? 'Gagal masuk dengan Google.');
+          setError(data.message ?? 'Verifikasi Google gagal.');
+          return;
+        }
+        if (reauth) {
+          setInfo('Verifikasi berhasil. Silakan lanjutkan aktivasi MFA.');
           return;
         }
         if (data.pending) {
@@ -202,12 +221,22 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
   function handleGoogleClick() {
     setError('');
     setInfo('');
+    sessionStorage.removeItem('kodein.google-mfa-setup');
     if (HAS_REAL_SUPABASE && SUPABASE_URL) {
-      const redirectTo = encodeURIComponent(window.location.origin);
-      window.location.href = `${SUPABASE_URL}/auth/v1/authorize?provider=google&redirect_to=${redirectTo}`;
+      startGoogleOAuth();
       return;
     }
     setShowDevGoogle(true);
+  }
+
+  function startGoogleOAuth() {
+    const redirectTo = encodeURIComponent(window.location.origin);
+    window.location.href = `${SUPABASE_URL}/auth/v1/authorize?provider=google&redirect_to=${redirectTo}`;
+  }
+
+  function startSetupGoogleReauth() {
+    sessionStorage.setItem('kodein.google-mfa-setup', 'pending');
+    startGoogleOAuth();
   }
 
   async function handleDevGoogleSubmit(e: React.FormEvent) {
@@ -246,6 +275,15 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
     }
   }
 
+  function handleSetupError(data: { message?: string }, fallback: string) {
+    const requirement = parseFreshAuthRequirement(data);
+    if (requirement) {
+      setSetupReauth(requirement);
+      return;
+    }
+    setError(data.message ?? fallback);
+  }
+
   async function handleStartTotpSetup() {
     setError('');
     setLoading(true);
@@ -256,7 +294,7 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.message ?? 'Gagal memulai setup TOTP.');
+        handleSetupError(data, 'Gagal memulai setup TOTP.');
         return;
       }
       setTotpSetup(data);
@@ -289,7 +327,7 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
       });
       const optData = await optRes.json().catch(() => ({}));
       if (!optRes.ok) {
-        setError(optData.message ?? 'Gagal memulai pendaftaran passkey.');
+        handleSetupError(optData, 'Gagal memulai pendaftaran passkey.');
         return;
       }
       const attestation = await startRegistration({
@@ -306,7 +344,7 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
       });
       const verData = await verRes.json().catch(() => ({}));
       if (!verRes.ok) {
-        setError(verData.message ?? 'Gagal mendaftarkan passkey.');
+        handleSetupError(verData, 'Gagal mendaftarkan passkey.');
         return;
       }
       setPasskeyName('');
@@ -491,6 +529,20 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
 
   return (
     <div className="min-h-screen bg-[#F4F7F8] flex items-center justify-center p-4">
+      {needsMfaSetup && setupReauth && (
+        <MfaStepUpModal
+          requirement={setupReauth}
+          mfa={session?.mfa ?? null}
+          hasPassword={Boolean(session?.has_password)}
+          googleLinked={Boolean(session?.profile?.google_linked && HAS_REAL_SUPABASE)}
+          onStartGoogleReauth={startSetupGoogleReauth}
+          onVerified={() => {
+            setSetupReauth(null);
+            setInfo('Verifikasi berhasil. Silakan lanjutkan aktivasi MFA.');
+          }}
+          onClose={() => setSetupReauth(null)}
+        />
+      )}
       <div className="w-full max-w-md bg-white rounded-2xl shadow-sm border border-[#D8E2E7] p-6 space-y-5">
         <div className="space-y-1">
           <div className="inline-flex items-center gap-2 text-[#00645C] font-semibold text-sm">
