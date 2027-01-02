@@ -330,7 +330,8 @@ export function UsersPage({
     await loadUsers();
   }
 
-  const pendingUsers = users.filter((u) => u.status === 'pending');
+  const visibleUsers = users.filter((user) => user.id !== currentUserId);
+  const pendingUsers = visibleUsers.filter((u) => u.status === 'pending');
 
   return (
     <div className="space-y-6">
@@ -515,7 +516,7 @@ export function UsersPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E6EEF1]">
-              {users.map((u) => (
+              {visibleUsers.map((u) => (
                 <tr key={u.id}>
                   <td className="px-4 py-3">
                     <div className="font-medium text-[#172D36]">{u.display_name}</div>
