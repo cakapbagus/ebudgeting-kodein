@@ -57,6 +57,44 @@ const totpCodeSchema = z.object({
   code: z.string().trim().min(6).max(20),
 });
 
+const reauthSchema = z.discriminatedUnion('method', [
+  z.object({
+    method: z.literal('password'),
+    password: z.string().min(1),
+  }),
+  z.object({
+    method: z.literal('google'),
+    access_token: z.string().trim().min(1),
+    provider_token: z.string().trim().min(1),
+  }),
+  z.object({
+    method: z.literal('totp'),
+    code: z.string().trim().min(6).max(20),
+  }),
+]);
+
+const passkeyRegisterVerifySchema = z.object({
+  response: z.record(z.string(), z.unknown()),
+  name: z.string().trim().min(1).max(80).optional(),
+});
+
+const passkeyAuthOptionsSchema = z.object({
+  purpose: z.enum(['passkey_auth', 'step_up']).optional(),
+});
+
+const passkeyAuthVerifySchema = z.object({
+  response: z.record(z.string(), z.unknown()),
+  purpose: z.enum(['passkey_auth', 'step_up']).optional(),
+});
+
+const renamePasskeySchema = z.object({
+  name: z.string().trim().min(1).max(80),
+});
+
+const resetMfaSchema = z.object({
+  reason: z.string().trim().max(300).optional(),
+});
+
 const changePasswordSchema = z.object({
   current_password: z.string().min(1).optional(),
   new_password: z.string().min(MIN_PASSWORD_LENGTH),
@@ -174,6 +212,12 @@ export function createAccessRoutes(
       active_role: result.activeRole,
       requires_totp_setup: result.requiresTotpSetup,
       requires_totp_verify: result.requiresTotpVerify,
+      requires_mfa_setup: result.requiresTotpSetup,
+      requires_mfa_verify: result.requiresTotpVerify,
+      mfa_methods: {
+        totp: result.profile.totp_enabled,
+        passkey: result.profile.passkey_count > 0,
+      },
       requires_password_change: result.requiresPasswordChange,
       storage_mode: store.storageMode,
     });
@@ -255,6 +299,12 @@ export function createAccessRoutes(
       active_role: result.activeRole,
       requires_totp_setup: result.requiresTotpSetup,
       requires_totp_verify: result.requiresTotpVerify,
+      requires_mfa_setup: result.requiresTotpSetup,
+      requires_mfa_verify: result.requiresTotpVerify,
+      mfa_methods: {
+        totp: result.profile.totp_enabled,
+        passkey: result.profile.passkey_count > 0,
+      },
       requires_password_change: result.requiresPasswordChange,
       storage_mode: store.storageMode,
     });
@@ -280,14 +330,20 @@ export function createAccessRoutes(
       return c.json({ authenticated: false, storage_mode: store.storageMode });
     }
     const { user, activeRole, mfaVerified } = resolved.actor;
-    const isSuper = user.id === SUPERADMIN_USER_ID;
+    const mfaSummary = store.getMfaSummary(user);
+    const requiresMfaSetup =
+      (user.id === SUPERADMIN_USER_ID || mfaSummary.required_for_account) && !mfaSummary.enabled;
+    const requiresMfaVerify = mfaSummary.enabled && !mfaVerified;
     return c.json({
       authenticated: true,
       profile: store.toSafeUser(user),
       active_role: activeRole,
       mfa_verified: mfaVerified,
-      requires_totp_setup: isSuper && !store.superadminMfa.totpEnabled,
-      requires_totp_verify: (isSuper && store.superadminMfa.totpEnabled && !mfaVerified) || (Boolean(user.totpEnabled) && !mfaVerified),
+      requires_totp_setup: requiresMfaSetup,
+      requires_totp_verify: requiresMfaVerify,
+      requires_mfa_setup: requiresMfaSetup,
+      requires_mfa_verify: requiresMfaVerify,
+      mfa: mfaSummary,
       requires_password_change: Boolean(user.mustChangePassword),
       storage_mode: store.storageMode,
     });
@@ -297,11 +353,23 @@ export function createAccessRoutes(
     '/auth/totp/setup',
     requireAuth(store, { allowUnverifiedMfa: true, allowPasswordChangePending: true }),
     (c) => {
+      const reqId = c.res.headers.get('X-Request-Id') ?? '';
       const actor = c.get('actor');
       const setup = store.initiateTotpSetup(actor, {
         ip: extractClientIp(c.req.raw.headers),
         userAgent: c.req.header('user-agent') ?? 'unknown',
       });
+      if ('error' in setup) {
+        return c.json(
+          {
+            code: setup.code,
+            message: setup.error,
+            required_method: setup.requiredMethod,
+            request_id: reqId,
+          },
+          403,
+        );
+      }
       return c.json({
         secret: setup.secret,
         otpauth_uri: setup.otpauthUri,
@@ -330,7 +398,11 @@ export function createAccessRoutes(
       if ('error' in res) {
         return c.json({ code: 'INVALID_TOTP', message: res.error, request_id: reqId }, 401);
       }
-      return c.json({ ok: true, mfa_verified: true });
+      return c.json({
+        ok: true,
+        mfa_verified: true,
+        revoked_other_sessions: res.revokedOtherSessions,
+      });
     },
   );
 
@@ -367,6 +439,377 @@ export function createAccessRoutes(
       }
       failureLimiter.recordSuccess(ip);
       return c.json({ ok: true, mfa_verified: true, used_recovery_code: res.usedRecoveryCode });
+    },
+  );
+
+  // --- Unified MFA & Passkey (WebAuthn) endpoints ---
+  router.get(
+    '/auth/mfa/status',
+    requireAuth(store, { allowUnverifiedMfa: true, allowPasswordChangePending: true }),
+    (c) => {
+      const actor = c.get('actor');
+      return c.json({
+        mfa_verified: actor.mfaVerified,
+        ...store.getMfaSummary(actor.user),
+      });
+    },
+  );
+
+  router.post(
+    '/auth/mfa/reauth',
+    requireAuth(store, { allowUnverifiedMfa: true, allowPasswordChangePending: true }),
+    async (c) => {
+      const reqId = c.res.headers.get('X-Request-Id') ?? '';
+      const ip = extractClientIp(c.req.raw.headers);
+      const userAgent = c.req.header('user-agent') ?? 'unknown';
+      const rl = failureLimiter.check(ip);
+      if (!rl.allowed) {
+        c.header('Retry-After', String(rl.retryAfterSec ?? 60));
+        return c.json(
+          { code: 'RATE_LIMITED', message: 'Terlalu banyak percobaan gagal.', request_id: reqId },
+          429,
+        );
+      }
+      const parsed = reauthSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) {
+        return c.json(
+          { code: 'VALIDATION_ERROR', message: 'Payload verifikasi ulang tidak valid.', request_id: reqId },
+          422,
+        );
+      }
+      const actor = c.get('actor');
+      if (parsed.data.method === 'password') {
+        const res = store.reauthWithPassword(actor, parsed.data.password, { ip, userAgent });
+        if ('error' in res) {
+          failureLimiter.recordFailure(ip);
+          return c.json({ code: 'INVALID_CREDENTIAL', message: res.error, request_id: reqId }, 401);
+        }
+        failureLimiter.recordSuccess(ip);
+        return c.json({ ok: true, method: 'password' });
+      }
+      if (parsed.data.method === 'google') {
+        const identity = await verifyGoogleIdentity({
+          access_token: parsed.data.access_token,
+          provider_token: parsed.data.provider_token,
+        });
+        if ('error' in identity) {
+          failureLimiter.recordFailure(ip);
+          return c.json(
+            { code: 'GOOGLE_VERIFICATION_FAILED', message: identity.error, request_id: reqId },
+            identity.status,
+          );
+        }
+        const res = store.reauthWithGoogle(actor, identity.subject, { ip, userAgent });
+        if ('error' in res) {
+          failureLimiter.recordFailure(ip);
+          return c.json({ code: 'INVALID_CREDENTIAL', message: res.error, request_id: reqId }, 401);
+        }
+        failureLimiter.recordSuccess(ip);
+        return c.json({ ok: true, method: 'google' });
+      }
+      // method === 'totp'
+      const res = store.verifyTotpForSession(actor, parsed.data.code, { ip, userAgent });
+      if ('error' in res) {
+        failureLimiter.recordFailure(ip);
+        return c.json({ code: 'INVALID_TOTP', message: res.error, request_id: reqId }, 401);
+      }
+      failureLimiter.recordSuccess(ip);
+      return c.json({ ok: true, method: 'totp', used_recovery_code: res.usedRecoveryCode });
+    },
+  );
+
+  router.post(
+    '/auth/mfa/passkeys/register/options',
+    requireAuth(store, { allowUnverifiedMfa: true, allowPasswordChangePending: true }),
+    async (c) => {
+      const reqId = c.res.headers.get('X-Request-Id') ?? '';
+      const actor = c.get('actor');
+      const res = await store.initiatePasskeyRegistration(actor, {
+        ip: extractClientIp(c.req.raw.headers),
+        userAgent: c.req.header('user-agent') ?? 'unknown',
+      });
+      if ('error' in res) {
+        const status = res.code === 'WEBAUTHN_CONFIG_ERROR' ? 500 : 403;
+        return c.json(
+          {
+            code: res.code,
+            message: res.error,
+            ...('requiredMethod' in res ? { required_method: res.requiredMethod } : {}),
+            request_id: reqId,
+          },
+          status,
+        );
+      }
+      return c.json(res);
+    },
+  );
+
+  router.post(
+    '/auth/mfa/passkeys/register/verify',
+    requireAuth(store, { allowUnverifiedMfa: true, allowPasswordChangePending: true }),
+    async (c) => {
+      const reqId = c.res.headers.get('X-Request-Id') ?? '';
+      const parsed = passkeyRegisterVerifySchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) {
+        return c.json(
+          { code: 'VALIDATION_ERROR', message: 'Payload registrasi passkey tidak valid.', request_id: reqId },
+          422,
+        );
+      }
+      const actor = c.get('actor');
+      const res = await store.verifyPasskeyRegistrationForActor(actor, parsed.data, {
+        ip: extractClientIp(c.req.raw.headers),
+        userAgent: c.req.header('user-agent') ?? 'unknown',
+      });
+      if ('error' in res) {
+        const status =
+          res.code === 'CONFLICT'
+            ? 409
+            : res.code === 'WEBAUTHN_CONFIG_ERROR'
+              ? 500
+              : res.code === 'REAUTH_REQUIRED' || res.code === 'STEP_UP_REQUIRED'
+                ? 403
+                : 401;
+        return c.json(
+          {
+            code: res.code,
+            message: res.error,
+            ...('requiredMethod' in res ? { required_method: res.requiredMethod } : {}),
+            request_id: reqId,
+          },
+          status,
+        );
+      }
+      return c.json(
+        {
+          ok: true,
+          mfa_verified: true,
+          passkey: res.passkey,
+          ...(res.recoveryCodes ? { recovery_codes: res.recoveryCodes } : {}),
+          revoked_other_sessions: res.revokedOtherSessions,
+        },
+        201,
+      );
+    },
+  );
+
+  router.post(
+    '/auth/mfa/passkeys/authenticate/options',
+    requireAuth(store, { allowUnverifiedMfa: true, allowPasswordChangePending: true }),
+    async (c) => {
+      const reqId = c.res.headers.get('X-Request-Id') ?? '';
+      const parsed = passkeyAuthOptionsSchema.safeParse(await c.req.json().catch(() => ({})));
+      if (!parsed.success) {
+        return c.json(
+          { code: 'VALIDATION_ERROR', message: 'Payload opsi autentikasi passkey tidak valid.', request_id: reqId },
+          422,
+        );
+      }
+      const actor = c.get('actor');
+      const res = await store.initiatePasskeyAuthentication(
+        actor,
+        parsed.data.purpose ?? 'passkey_auth',
+        {
+          ip: extractClientIp(c.req.raw.headers),
+          userAgent: c.req.header('user-agent') ?? 'unknown',
+        },
+      );
+      if ('error' in res) {
+        const status = res.code === 'WEBAUTHN_CONFIG_ERROR' ? 500 : 400;
+        return c.json({ code: res.code, message: res.error, request_id: reqId }, status);
+      }
+      return c.json(res);
+    },
+  );
+
+  router.post(
+    '/auth/mfa/passkeys/authenticate/verify',
+    requireAuth(store, { allowUnverifiedMfa: true, allowPasswordChangePending: true }),
+    async (c) => {
+      const reqId = c.res.headers.get('X-Request-Id') ?? '';
+      const ip = extractClientIp(c.req.raw.headers);
+      const rl = failureLimiter.check(ip);
+      if (!rl.allowed) {
+        c.header('Retry-After', String(rl.retryAfterSec ?? 60));
+        return c.json(
+          { code: 'RATE_LIMITED', message: 'Terlalu banyak percobaan gagal.', request_id: reqId },
+          429,
+        );
+      }
+      const parsed = passkeyAuthVerifySchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) {
+        failureLimiter.recordFailure(ip);
+        return c.json(
+          { code: 'VALIDATION_ERROR', message: 'Payload verifikasi passkey tidak valid.', request_id: reqId },
+          422,
+        );
+      }
+      const actor = c.get('actor');
+      const res = await store.verifyPasskeyAuthenticationForActor(actor, parsed.data, {
+        ip,
+        userAgent: c.req.header('user-agent') ?? 'unknown',
+      });
+      if ('error' in res) {
+        failureLimiter.recordFailure(ip);
+        const status = res.code === 'WEBAUTHN_CONFIG_ERROR' ? 500 : 401;
+        return c.json({ code: res.code, message: res.error, request_id: reqId }, status);
+      }
+      failureLimiter.recordSuccess(ip);
+      return c.json({ ok: true, mfa_verified: true, passkey: res.passkey });
+    },
+  );
+
+  router.patch(
+    '/auth/mfa/passkeys/:id',
+    requireAuth(store),
+    async (c) => {
+      const reqId = c.res.headers.get('X-Request-Id') ?? '';
+      const parsed = renamePasskeySchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) {
+        return c.json(
+          { code: 'VALIDATION_ERROR', message: 'Nama passkey wajib 1–80 karakter.', request_id: reqId },
+          422,
+        );
+      }
+      const actor = c.get('actor');
+      const res = store.renamePasskey(actor, c.req.param('id') ?? '', parsed.data.name, {
+        ip: extractClientIp(c.req.raw.headers),
+        userAgent: c.req.header('user-agent') ?? 'unknown',
+      });
+      if ('error' in res) {
+        return c.json(
+          { code: res.code, message: res.error, request_id: reqId },
+          res.code === 'NOT_FOUND' ? 404 : 422,
+        );
+      }
+      return c.json({ ok: true, passkey: res.passkey });
+    },
+  );
+
+  router.delete(
+    '/auth/mfa/passkeys/:id',
+    requireAuth(store),
+    (c) => {
+      const reqId = c.res.headers.get('X-Request-Id') ?? '';
+      const actor = c.get('actor');
+      const res = store.deletePasskey(actor, c.req.param('id') ?? '', {
+        ip: extractClientIp(c.req.raw.headers),
+        userAgent: c.req.header('user-agent') ?? 'unknown',
+      });
+      if ('error' in res) {
+        const status =
+          res.code === 'NOT_FOUND'
+            ? 404
+            : res.code === 'MFA_LAST_METHOD_REQUIRED'
+              ? 409
+              : 403;
+        return c.json(
+          {
+            code: res.code,
+            message: res.error,
+            ...('requiredMethod' in res ? { required_method: res.requiredMethod } : {}),
+            request_id: reqId,
+          },
+          status,
+        );
+      }
+      return c.json({ ok: true, mfa_enabled: res.mfa_enabled });
+    },
+  );
+
+  router.delete(
+    '/auth/mfa/totp',
+    requireAuth(store),
+    (c) => {
+      const reqId = c.res.headers.get('X-Request-Id') ?? '';
+      const actor = c.get('actor');
+      const res = store.disableTotp(actor, {
+        ip: extractClientIp(c.req.raw.headers),
+        userAgent: c.req.header('user-agent') ?? 'unknown',
+      });
+      if ('error' in res) {
+        const status =
+          res.code === 'MFA_LAST_METHOD_REQUIRED'
+            ? 409
+            : res.code === 'VALIDATION_ERROR'
+              ? 400
+              : 403;
+        return c.json(
+          {
+            code: res.code,
+            message: res.error,
+            ...('requiredMethod' in res ? { required_method: res.requiredMethod } : {}),
+            request_id: reqId,
+          },
+          status,
+        );
+      }
+      return c.json({ ok: true, mfa_enabled: res.mfa_enabled });
+    },
+  );
+
+  router.post(
+    '/auth/mfa/recovery-codes/regenerate',
+    requireAuth(store),
+    (c) => {
+      const reqId = c.res.headers.get('X-Request-Id') ?? '';
+      const actor = c.get('actor');
+      const res = store.regenerateRecoveryCodes(actor, {
+        ip: extractClientIp(c.req.raw.headers),
+        userAgent: c.req.header('user-agent') ?? 'unknown',
+      });
+      if ('error' in res) {
+        const status = res.code === 'MFA_NOT_ENROLLED' ? 400 : 403;
+        return c.json(
+          {
+            code: res.code,
+            message: res.error,
+            ...('requiredMethod' in res ? { required_method: res.requiredMethod } : {}),
+            request_id: reqId,
+          },
+          status,
+        );
+      }
+      return c.json({ ok: true, recovery_codes: res.recoveryCodes });
+    },
+  );
+
+  router.post(
+    '/auth/mfa/recovery-codes/verify',
+    requireAuth(store, { allowUnverifiedMfa: true, allowPasswordChangePending: true }),
+    async (c) => {
+      const reqId = c.res.headers.get('X-Request-Id') ?? '';
+      const ip = extractClientIp(c.req.raw.headers);
+      const rl = failureLimiter.check(ip);
+      if (!rl.allowed) {
+        c.header('Retry-After', String(rl.retryAfterSec ?? 60));
+        return c.json(
+          { code: 'RATE_LIMITED', message: 'Terlalu banyak percobaan gagal.', request_id: reqId },
+          429,
+        );
+      }
+      const parsed = totpCodeSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) {
+        failureLimiter.recordFailure(ip);
+        return c.json(
+          { code: 'VALIDATION_ERROR', message: 'Kode pemulihan wajib diisi.', request_id: reqId },
+          422,
+        );
+      }
+      const actor = c.get('actor');
+      const res = store.verifyTotpForSession(actor, parsed.data.code, {
+        ip,
+        userAgent: c.req.header('user-agent') ?? 'unknown',
+      });
+      if ('error' in res || !res.usedRecoveryCode) {
+        failureLimiter.recordFailure(ip);
+        return c.json(
+          { code: 'INVALID_RECOVERY_CODE', message: 'Kode pemulihan tidak valid.', request_id: reqId },
+          401,
+        );
+      }
+      failureLimiter.recordSuccess(ip);
+      return c.json({ ok: true, mfa_verified: true, used_recovery_code: true });
     },
   );
 
@@ -421,6 +864,7 @@ export function createAccessRoutes(
       has_password: Boolean(actor.user.passwordHash),
       discord_linked: Boolean(actor.user.discordId && actor.user.discordVerifiedAt),
       discord_id: actor.user.discordId ?? null,
+      mfa: store.getMfaSummary(actor.user),
     });
   });
 
@@ -565,7 +1009,7 @@ export function createAccessRoutes(
     }
     const res = store.switchActiveRole(token, nextRole as RoleCode);
     if ('error' in res) {
-      return c.json({ code: 'FORBIDDEN', message: res.error, request_id: reqId }, 403);
+      return c.json({ code: res.code ?? 'FORBIDDEN', message: res.error, request_id: reqId }, 403);
     }
     return c.json({ active_role: res.activeRole });
   });
@@ -686,6 +1130,41 @@ export function createAccessRoutes(
       return c.json({ code: 'NOT_FOUND', message: res.error, request_id: reqId }, 404);
     }
     return c.json({ revoked_sessions: res.revokedSessions });
+  });
+
+  router.post('/pengguna/:id/reset-mfa', requirePermission(store, 'identity.manage'), async (c) => {
+    const reqId = c.res.headers.get('X-Request-Id') ?? '';
+    const id = c.req.param('id') ?? '';
+    const parsed = resetMfaSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) {
+      return c.json(
+        { code: 'VALIDATION_ERROR', message: 'Alasan reset MFA maksimal 300 karakter.', request_id: reqId },
+        422,
+      );
+    }
+    const actor = c.get('actor');
+    const res = store.resetUserMfa(actor, id, parsed.data.reason, {
+      ip: extractClientIp(c.req.raw.headers),
+      userAgent: c.req.header('user-agent') ?? 'unknown',
+    });
+    if ('error' in res) {
+      const status = res.code === 'NOT_FOUND' ? 404 : 403;
+      return c.json(
+        {
+          code: res.code,
+          message: res.error,
+          ...('requiredMethod' in res ? { required_method: res.requiredMethod } : {}),
+          request_id: reqId,
+        },
+        status,
+      );
+    }
+    return c.json({
+      ok: true,
+      user: res.user,
+      revoked_sessions: res.revokedSessions,
+      removed_passkeys: res.removedPasskeys,
+    });
   });
 
   router.post('/pengguna/:id/approve', requirePermission(store, 'identity.manage'), async (c) => {

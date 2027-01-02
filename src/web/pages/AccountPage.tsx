@@ -1,7 +1,10 @@
 import { hasRolePermission, type RoleCode } from '@shared/permissions';
 import { useEffect, useState } from 'react';
+import { MfaManagementCard } from '../components/MfaManagementCard';
 import { PasswordInput } from '../components/PasswordInput';
 import { apiJson, formatRupiah } from '../lib/format';
+import type { MfaSummary } from '../lib/mfa';
+import { getRoleLabel } from '../role-labels';
 
 interface DelegationRow {
   id: string;
@@ -36,10 +39,12 @@ interface AccountProfile {
   discord_linked?: boolean;
   discord_id?: string | null;
   mfa_verified: boolean;
+  mfa?: MfaSummary;
 }
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const googleLinkKey = 'kodein.google-link';
+const googleReauthKey = 'kodein.google-reauth';
 
 export function AccountPage() {
   const [profile, setProfile] = useState<AccountProfile | null>(null);
@@ -85,6 +90,7 @@ export function AccountPage() {
       setProfile(data);
       setUsername(data.username ?? '');
       setDiscordIdInput(data.discord_id ?? '');
+      if (data.id === 'env-superadmin') return;
     }
     const delRes = await fetch('/api/app/delegasi', { credentials: 'include' });
     if (delRes.ok) {
@@ -124,11 +130,49 @@ export function AccountPage() {
     }
 
     window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
-    const requested = sessionStorage.getItem(googleLinkKey) === 'pending';
+    const requestedLink = sessionStorage.getItem(googleLinkKey) === 'pending';
+    const requestedReauth = sessionStorage.getItem(googleReauthKey) === 'pending';
     sessionStorage.removeItem(googleLinkKey);
+    sessionStorage.removeItem(googleReauthKey);
     const accessToken = params.get('access_token');
     const providerToken = params.get('provider_token');
-    if (!requested || !accessToken || !providerToken) {
+    if (requestedReauth) {
+      if (!accessToken || !providerToken) {
+        setGoogleError('Verifikasi ulang Google tidak selesai. Silakan coba lagi.');
+        void loadAccount();
+        return;
+      }
+      void (async () => {
+        setGoogleBusy(true);
+        setGoogleError('');
+        setGoogleMessage('');
+        try {
+          const res = await fetch('/api/app/auth/mfa/reauth', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              method: 'google',
+              access_token: accessToken,
+              provider_token: providerToken,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok) {
+            setGoogleMessage('Verifikasi ulang Google berhasil. Silakan lanjutkan perubahan MFA Anda.');
+          } else {
+            setGoogleError(data.message ?? 'Verifikasi ulang Google gagal.');
+          }
+        } catch {
+          setGoogleError('Gagal terhubung ke server.');
+        } finally {
+          await loadAccount().catch(() => {});
+          setGoogleBusy(false);
+        }
+      })();
+      return;
+    }
+    if (!requestedLink || !accessToken || !providerToken) {
       setGoogleError('Penautan Google tidak selesai. Silakan coba lagi.');
       void loadAccount();
       return;
@@ -165,7 +209,7 @@ export function AccountPage() {
     }
   }
 
-  function startGoogleLink() {
+  function startGoogleOAuth(storageKey: string) {
     if (!supabaseUrl || supabaseUrl.includes('your-project')) {
       setGoogleMessage('');
       setGoogleError('Google SSO belum dikonfigurasi.');
@@ -177,8 +221,16 @@ export function AccountPage() {
       redirect_to: `${window.location.origin}/akun`,
       prompt: 'select_account',
     }).toString();
-    sessionStorage.setItem(googleLinkKey, 'pending');
+    sessionStorage.setItem(storageKey, 'pending');
     window.location.assign(authorizeUrl);
+  }
+
+  function startGoogleLink() {
+    startGoogleOAuth(googleLinkKey);
+  }
+
+  function startGoogleReauth() {
+    startGoogleOAuth(googleReauthKey);
   }
 
   async function handleSaveUsername(e: React.FormEvent) {
@@ -270,14 +322,11 @@ export function AccountPage() {
     return <div role="status" className="text-sm text-[#52656D]">{googleError || (googleBusy ? 'Memverifikasi Google SSO...' : 'Memuat profil akun...')}</div>;
   }
 
+  const isSuperadmin = profile.id === 'env-superadmin';
+
   return (
     <div className="space-y-6 max-w-2xl">
-      <div>
-        <h1 className="text-xl font-bold text-[#172D36]">Akun Saya</h1>
-        <p className="text-sm text-[#52656D]">
-          Kelola identitas masuk, username opsional, dan status tautan Google SSO.
-        </p>
-      </div>
+      <h1 className="text-xl font-bold text-[#172D36]">Akun Saya</h1>
 
       <div className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-2 text-sm">
         <div className="flex justify-between">
@@ -285,6 +334,12 @@ export function AccountPage() {
           <span className="font-medium text-[#172D36]">{profile.display_name}</span>
         </div>
         <div className="flex justify-between gap-3">
+          <span className="text-[#52656D]">Peran aktif</span>
+          <span className="font-medium text-[#172D36]">
+            {isSuperadmin ? 'Superadmin' : getRoleLabel(profile.active_role)}
+          </span>
+        </div>
+        <div className="flex justify-between gap-3" hidden={isSuperadmin && !profile.username}>
           <span className="text-[#52656D]">Username</span>
           <span className="min-w-0 break-all text-right font-mono text-[#172D36]">
             {profile.username ? `@${profile.username}` : 'Belum diatur'}
@@ -302,7 +357,7 @@ export function AccountPage() {
             {profile.mfa_verified ? 'Terverifikasi' : 'Belum terverifikasi'}
           </span>
         </div>
-        <div className="flex justify-between">
+        <div className="flex justify-between" hidden={isSuperadmin}>
           <span className="text-[#52656D]">Google SSO</span>
           <span
             className={`text-xs font-medium px-2 py-0.5 rounded ${
@@ -336,6 +391,18 @@ export function AccountPage() {
         {googleError && <p role="alert" className="text-xs text-red-700">{googleError}</p>}
         {googleMessage && <p role="status" className="text-xs text-emerald-800">{googleMessage}</p>}
       </div>
+
+      {profile.mfa && (
+        <MfaManagementCard
+          accountLabel={profile.username ?? profile.display_name}
+          mfa={profile.mfa}
+          mfaVerified={profile.mfa_verified}
+          hasPassword={profile.has_password}
+          googleLinked={profile.google_linked}
+          onStartGoogleReauth={profile.google_linked ? startGoogleReauth : undefined}
+          onChanged={loadAccount}
+        />
+      )}
 
       {profile.id !== 'env-superadmin' && (
       <form
@@ -693,7 +760,7 @@ export function AccountPage() {
         </section>
       )}
 
-      <section className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-3">
+      <section hidden={isSuperadmin} className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-3">
         <h2 className="text-sm font-semibold text-[#172D36]">Notifikasi Discord DM (F11)</h2>
         <p className="text-xs text-[#52656D]">
           Tautkan Discord User ID Anda untuk menerima pemberitahuan status pengajuan satu arah lewat DM.
@@ -742,7 +809,7 @@ export function AccountPage() {
         </div>
       </section>
 
-      <section className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-3">
+      <section hidden={isSuperadmin} className="bg-white rounded-xl border border-[#D8E2E7] p-4 space-y-3">
         <h2 className="text-sm font-semibold text-[#172D36]">Notifikasi Perangkat / Web Push (F10)</h2>
         <p className="text-xs text-[#52656D]">
           Perangkat terdaftar: <strong>{pushCount}</strong>. Pada iPhone/iPad, tambahkan aplikasi ke Layar Utama terlebih dahulu lalu buka dari Layar Utama sebelum mengaktifkan notifikasi.

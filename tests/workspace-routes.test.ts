@@ -3,6 +3,45 @@ import { AccessStore } from '../src/server/access/store';
 import { createApp } from '../src/server/app';
 
 describe('Workspace routes & session role binding', () => {
+  test('API key presets grant business access and require a user session for key management', async () => {
+    const store = new AccessStore();
+    store.seedDefaultUsers();
+    const app = createApp({ accessStore: store });
+    const issue = (body: object, token = 'tok-apimanager') => app.request('/api/app/integrasi/keys', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_name: 'ERP', ...body }),
+    });
+
+    const readResponse = await issue({});
+    expect(readResponse.status).toBe(201);
+    const read = await readResponse.json();
+    expect(read.key.expires_at).toBeNull();
+    expect(read.key.scopes).toContain('anggaran:read');
+    expect(read.key.scopes).not.toContain('pengajuan:create');
+    expect((await app.request('/api/v1/anggaran', {
+      headers: { Authorization: `Bearer ${read.raw_secret}` },
+    })).status).toBe(200);
+
+    const start = Date.now();
+    const writeResponse = await issue({ access: 'read_write', expires_in_days: 7 });
+    expect(writeResponse.status).toBe(201);
+    const write = await writeResponse.json();
+    expect(write.key.scopes).toEqual(expect.arrayContaining([
+      'pengajuan:read', 'pengajuan:create', 'pengajuan:update', 'pengajuan:delete',
+    ]));
+    expect(write.key.scopes).not.toContain('anggaran:create');
+    expect(Date.parse(write.key.expires_at)).toBeGreaterThanOrEqual(start + 7 * 86_400_000);
+    expect(Date.parse(write.key.expires_at)).toBeLessThanOrEqual(Date.now() + 7 * 86_400_000);
+    expect((await issue({ expires_in_days: 90 })).status).toBe(422);
+    expect((await issue({}, write.raw_secret)).status).toBe(401);
+    expect((await app.request(`/api/app/integrasi/keys/${read.key.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${write.raw_secret}` },
+    })).status).toBe(401);
+    expect((await issue({}, 'tok-staff')).status).toBe(403);
+  });
+
   test('role switching only allows assigned roles and rejects unassigned roles', async () => {
     const store = new AccessStore();
     store.seedDefaultUsers();

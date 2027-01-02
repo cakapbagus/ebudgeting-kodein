@@ -22,6 +22,15 @@ import {
   verifyTotpCode,
 } from './crypto.js';
 import { PostgresAccessPersistence } from './postgres-persistence.js';
+import {
+  createPasskeyAuthenticationOptions,
+  createPasskeyRegistrationOptions,
+  resolveWebAuthnConfig,
+  type StoredPasskey,
+  uint8ArrayToBase64Url,
+  verifyPasskeyAuthentication,
+  verifyPasskeyRegistration,
+} from './webauthn.js';
 
 export const SUPERADMIN_USER_ID = 'env-superadmin';
 
@@ -29,6 +38,21 @@ const REGULAR_SESSION_MAX_MS = 12 * 60 * 60 * 1000;
 const REGULAR_SESSION_IDLE_MS = 2 * 60 * 60 * 1000;
 const SUPERADMIN_SESSION_MAX_MS = 4 * 60 * 60 * 1000;
 const SUPERADMIN_SESSION_IDLE_MS = 30 * 60 * 1000;
+const MFA_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const FRESH_VERIFICATION_WINDOW_MS = 10 * 60 * 1000;
+
+export type MfaChallengePurpose = 'passkey_register' | 'passkey_auth' | 'step_up';
+
+export interface MfaChallengeRecord {
+  id: string;
+  userId: string;
+  sessionTokenHash: string;
+  purpose: MfaChallengePurpose;
+  challenge: string;
+  expiresAtMs: number;
+  consumedAtMs?: number;
+  createdAtMs: number;
+}
 
 export interface RequestMeta {
   ip?: string;
@@ -83,6 +107,8 @@ export interface SessionRecord {
   userId: string;
   activeRole: AllRoleCode;
   mfaVerified: boolean;
+  mfaVerifiedAtMs?: number;
+  reauthVerifiedAtMs?: number;
   createdAtMs?: number;
   lastSeenAtMs?: number;
   expiresAtMs?: number;
@@ -112,6 +138,8 @@ export function isTestEnvironment(): boolean {
 export class AccessStore {
   users = new Map<string, UserProfile>();
   sessions = new Map<string, SessionRecord>();
+  passkeys = new Map<string, StoredPasskey>();
+  mfaChallenges = new Map<string, MfaChallengeRecord>();
   delegations = new Map<string, DelegationRecord>();
   auditLog: Array<{ actorId: string; action: string; targetId: string; at: string }> = [];
   forensicAudit = new ForensicAuditTrail();
@@ -411,7 +439,7 @@ export class AccessStore {
     }
     if (
       !opts?.allowUnverifiedMfa &&
-      (MFA_REQUIRED_ROLES.has(session.activeRole) || Boolean(user.totpEnabled)) &&
+      (MFA_REQUIRED_ROLES.has(session.activeRole) || this.hasAnyMfaEnrolled(user.id)) &&
       !session.mfaVerified
     ) {
       return {
@@ -537,6 +565,7 @@ export class AccessStore {
       }
 
       const profile = this.buildSuperadminProfile(superCfg);
+      const mfaEnrolled = this.hasAnyMfaEnrolled(SUPERADMIN_USER_ID);
       const session = this.createSessionRecord(SUPERADMIN_USER_ID, SUPERADMIN_ROLE, false);
       this.forensicAudit.append({
         actorId: SUPERADMIN_USER_ID,
@@ -547,14 +576,14 @@ export class AccessStore {
         outcome: 'success',
         ip: meta?.ip,
         userAgent: meta?.userAgent,
-        afterSummary: { mfa_setup_required: !this.superadminMfa.totpEnabled },
+        afterSummary: { mfa_setup_required: !mfaEnrolled },
       });
       return {
         sessionToken: session.token,
         profile: this.toSafeUser(profile),
         activeRole: SUPERADMIN_ROLE,
-        requiresTotpSetup: !this.superadminMfa.totpEnabled,
-        requiresTotpVerify: this.superadminMfa.totpEnabled,
+        requiresTotpSetup: !mfaEnrolled,
+        requiresTotpVerify: mfaEnrolled,
         requiresPasswordChange: false,
       };
     }
@@ -632,9 +661,10 @@ export class AccessStore {
     }
 
     const activeRole = user.roles[0] ?? 'staff';
+    const mfaEnrolled = this.hasAnyMfaEnrolled(user.id);
     const mfaRequired = MFA_REQUIRED_ROLES.has(activeRole);
-    const requiresTotpSetup = mfaRequired && !user.totpEnabled;
-    const requiresTotpVerify = Boolean(user.totpEnabled);
+    const requiresTotpSetup = mfaRequired && !mfaEnrolled;
+    const requiresTotpVerify = mfaEnrolled;
     const session = this.createSessionRecord(
       user.id,
       activeRole,
@@ -768,9 +798,10 @@ export class AccessStore {
     }
 
     const activeRole = existing.roles[0] ?? 'staff';
+    const mfaEnrolled = this.hasAnyMfaEnrolled(existing.id);
     const mfaRequired = MFA_REQUIRED_ROLES.has(activeRole);
-    const requiresTotpSetup = mfaRequired && !existing.totpEnabled;
-    const requiresTotpVerify = Boolean(existing.totpEnabled);
+    const requiresTotpSetup = mfaRequired && !mfaEnrolled;
+    const requiresTotpVerify = mfaEnrolled;
     const session = this.createSessionRecord(
       existing.id,
       activeRole,
@@ -866,17 +897,27 @@ export class AccessStore {
   switchActiveRole(
     token: string,
     nextRole: RoleCode,
-  ): { activeRole: AllRoleCode } | { error: string } {
-    const session = this.sessions.get(token);
-    if (!session) {
+  ): { activeRole: AllRoleCode } | { error: string; code?: 'MFA_REQUIRED' | 'MFA_SETUP_REQUIRED' } {
+    const found = this.findSession(token);
+    if (!found) {
       return { error: 'Sesi tidak ditemukan.' };
     }
+    const { session } = found;
     const user = this.users.get(session.userId);
     if (!user) {
       return { error: 'Pengguna tidak ditemukan.' };
     }
     if (!user.roles.includes(nextRole)) {
       return { error: 'Peran tidak dimiliki oleh akun ini.' };
+    }
+    if (MFA_REQUIRED_ROLES.has(nextRole) && !session.mfaVerified) {
+      const enrolled = this.hasAnyMfaEnrolled(user.id);
+      return {
+        error: enrolled
+          ? 'Verifikasi MFA diperlukan sebelum beralih ke peran ini.'
+          : 'Aktifkan MFA terlebih dahulu sebelum beralih ke peran ini.',
+        code: enrolled ? 'MFA_REQUIRED' : 'MFA_SETUP_REQUIRED',
+      };
     }
     session.activeRole = nextRole;
     this.persistence?.persistSession(session);
@@ -1014,13 +1055,896 @@ export class AccessStore {
     return { user: this.toSafeUser(actor.user) };
   }
 
+  getUserPasskeys(userId: string): StoredPasskey[] {
+    return [...this.passkeys.values()]
+      .filter((pk) => pk.userId === userId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  isTotpEnabled(userId: string): boolean {
+    if (userId === SUPERADMIN_USER_ID) {
+      return this.superadminMfa.totpEnabled;
+    }
+    return Boolean(this.users.get(userId)?.totpEnabled);
+  }
+
+  hasAnyMfaEnrolled(userId: string): boolean {
+    return this.isTotpEnabled(userId) || this.getUserPasskeys(userId).length > 0;
+  }
+
+  requiresMfaForAccount(user: UserProfile): boolean {
+    return user.roles.some((role) => MFA_REQUIRED_ROLES.has(role));
+  }
+
+  getRecoveryCodeCount(userId: string): number {
+    if (userId === SUPERADMIN_USER_ID) {
+      return this.superadminMfa.recoveryCodeHashes.length;
+    }
+    return this.users.get(userId)?.totpRecoveryCodeHashes?.length ?? 0;
+  }
+
+  getMfaSummary(user: UserProfile) {
+    const passkeys = this.getUserPasskeys(user.id);
+    const totpEnabled = this.isTotpEnabled(user.id);
+    return {
+      enabled: totpEnabled || passkeys.length > 0,
+      required_for_account: this.requiresMfaForAccount(user),
+      totp_enabled: totpEnabled,
+      passkey_count: passkeys.length,
+      recovery_codes_remaining: this.getRecoveryCodeCount(user.id),
+      passkeys: passkeys.map((pk) => ({
+        id: pk.id,
+        name: pk.name,
+        device_type: pk.deviceType,
+        backed_up: pk.backedUp,
+        transports: pk.transports,
+        created_at: pk.createdAt,
+        last_used_at: pk.lastUsedAt ?? null,
+      })),
+    };
+  }
+
+  private revokeOtherSessions(userId: string, keepSessionToken?: string): number {
+    const keepKey = keepSessionToken ? this.findSession(keepSessionToken)?.key : undefined;
+    let count = 0;
+    for (const [tok, sess] of this.sessions.entries()) {
+      if (sess.userId === userId && tok !== keepKey && !sess.isSeed) {
+        this.sessions.delete(tok);
+        this.persistence?.revokeSession(tok);
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  assertFreshVerificationForMfaChange(
+    actor: ActorContext,
+    nowMs = Date.now(),
+  ):
+    | { ok: true }
+    | { ok: false; code: 'REAUTH_REQUIRED' | 'STEP_UP_REQUIRED'; requiredMethod: 'primary' | 'mfa'; message: string } {
+    const found = actor.sessionToken ? this.findSession(actor.sessionToken) : undefined;
+    const session = found?.session;
+    if (!session) {
+      return {
+        ok: false,
+        code: 'REAUTH_REQUIRED',
+        requiredMethod: 'primary',
+        message: 'Sesi tidak ditemukan.',
+      };
+    }
+
+    const alreadyEnrolled = this.hasAnyMfaEnrolled(actor.user.id);
+    if (!alreadyEnrolled) {
+      // First enrollment: allowed during fresh login setup (unverified MFA session within window)
+      // OR after fresh primary credential re-authentication.
+      const isFreshLoginSetup =
+        !session.mfaVerified &&
+        session.createdAtMs !== undefined &&
+        nowMs - session.createdAtMs <= FRESH_VERIFICATION_WINDOW_MS;
+      const isFreshReauth =
+        session.reauthVerifiedAtMs !== undefined &&
+        nowMs - session.reauthVerifiedAtMs <= FRESH_VERIFICATION_WINDOW_MS;
+
+      if (isFreshLoginSetup || isFreshReauth) {
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        code: 'REAUTH_REQUIRED',
+        requiredMethod: 'primary',
+        message:
+          'Verifikasi ulang kredensial utama (password atau Google) diperlukan sebelum mengaktifkan MFA.',
+      };
+    }
+
+    // Subsequent method changes: require fresh MFA verification (within window)
+    const isFreshMfa =
+      session.mfaVerified &&
+      session.mfaVerifiedAtMs !== undefined &&
+      nowMs - session.mfaVerifiedAtMs <= FRESH_VERIFICATION_WINDOW_MS;
+    const isFreshStepUp =
+      session.reauthVerifiedAtMs !== undefined &&
+      nowMs - session.reauthVerifiedAtMs <= FRESH_VERIFICATION_WINDOW_MS;
+
+    if (isFreshMfa || isFreshStepUp) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      code: 'STEP_UP_REQUIRED',
+      requiredMethod: 'mfa',
+      message: 'Verifikasi MFA terbaru diperlukan sebelum mengubah pengaturan MFA.',
+    };
+  }
+
+  reauthWithPassword(
+    actor: ActorContext,
+    password: string,
+    meta?: RequestMeta,
+    nowMs = Date.now(),
+  ): { ok: true } | { error: string } {
+    let valid = false;
+    if (actor.user.id === SUPERADMIN_USER_ID) {
+      const cfg = this.getSuperadminConfig();
+      valid = Boolean(cfg && verifyPassword(password, cfg.passwordHash));
+    } else {
+      valid = Boolean(actor.user.passwordHash && verifyPassword(password, actor.user.passwordHash));
+    }
+    if (!valid) {
+      this.forensicAudit.append({
+        actorId: actor.user.id,
+        actorUsername: actor.user.username ?? actor.user.displayName,
+        actorRole: actor.activeRole,
+        action: 'auth.reauth.password',
+        targetId: actor.user.id,
+        outcome: 'failure',
+        ip: meta?.ip,
+        userAgent: meta?.userAgent,
+      });
+      return { error: 'Password tidak cocok.' };
+    }
+    if (actor.sessionToken) {
+      const found = this.findSession(actor.sessionToken);
+      if (found) {
+        found.session.reauthVerifiedAtMs = nowMs;
+        this.persistence?.persistSession(found.session);
+      }
+    }
+    this.forensicAudit.append({
+      actorId: actor.user.id,
+      actorUsername: actor.user.username ?? actor.user.displayName,
+      actorRole: actor.activeRole,
+      action: 'auth.reauth.password',
+      targetId: actor.user.id,
+      outcome: 'success',
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+    });
+    return { ok: true };
+  }
+
+  reauthWithGoogle(
+    actor: ActorContext,
+    subject: string,
+    meta?: RequestMeta,
+    nowMs = Date.now(),
+  ): { ok: true } | { error: string } {
+    if (
+      actor.user.id === SUPERADMIN_USER_ID ||
+      !actor.user.googleLinked ||
+      actor.user.googleSubject !== subject
+    ) {
+      this.forensicAudit.append({
+        actorId: actor.user.id,
+        actorUsername: actor.user.username ?? actor.user.displayName,
+        actorRole: actor.activeRole,
+        action: 'auth.reauth.google',
+        targetId: actor.user.id,
+        outcome: 'failure',
+        ip: meta?.ip,
+        userAgent: meta?.userAgent,
+      });
+      return { error: 'Akun Google tidak cocok dengan akun yang sedang masuk.' };
+    }
+    if (actor.sessionToken) {
+      const found = this.findSession(actor.sessionToken);
+      if (found) {
+        found.session.reauthVerifiedAtMs = nowMs;
+        this.persistence?.persistSession(found.session);
+      }
+    }
+    this.forensicAudit.append({
+      actorId: actor.user.id,
+      actorUsername: actor.user.username ?? actor.user.displayName,
+      actorRole: actor.activeRole,
+      action: 'auth.reauth.google',
+      targetId: actor.user.id,
+      outcome: 'success',
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+    });
+    return { ok: true };
+  }
+
+  private getSessionHash(token: string): string {
+    return token.length === 64 && !token.startsWith('sess_') ? token : hashToken(token);
+  }
+
+  createMfaChallenge(
+    actor: ActorContext,
+    purpose: MfaChallengePurpose,
+    nowMs = Date.now(),
+  ): MfaChallengeRecord {
+    const challenge = randomBytes(32).toString('base64url');
+    const record: MfaChallengeRecord = {
+      id: crypto.randomUUID(),
+      userId: actor.user.id,
+      sessionTokenHash: actor.sessionToken ? this.getSessionHash(actor.sessionToken) : 'none',
+      purpose,
+      challenge,
+      expiresAtMs: nowMs + MFA_CHALLENGE_TTL_MS,
+      createdAtMs: nowMs,
+    };
+    this.mfaChallenges.set(challenge, record);
+    this.persistence?.persistChallenge(record);
+    return record;
+  }
+
+  consumeMfaChallenge(
+    actor: ActorContext,
+    challenge: string,
+    purpose: MfaChallengePurpose,
+    nowMs = Date.now(),
+  ): { ok: true } | { error: string; code: 'CHALLENGE_INVALID' | 'CHALLENGE_EXPIRED' | 'CHALLENGE_REPLAYED' } {
+    const record = this.mfaChallenges.get(challenge);
+    if (!record) {
+      return { error: 'Tantangan MFA tidak ditemukan.', code: 'CHALLENGE_INVALID' };
+    }
+    const sessionHash = actor.sessionToken ? this.getSessionHash(actor.sessionToken) : 'none';
+    if (record.userId !== actor.user.id || record.sessionTokenHash !== sessionHash || record.purpose !== purpose) {
+      return { error: 'Tantangan MFA tidak cocok dengan sesi ini.', code: 'CHALLENGE_INVALID' };
+    }
+    if (record.consumedAtMs !== undefined) {
+      return { error: 'Tantangan MFA sudah digunakan.', code: 'CHALLENGE_REPLAYED' };
+    }
+    if (nowMs > record.expiresAtMs) {
+      record.consumedAtMs = nowMs;
+      this.persistence?.persistChallenge(record);
+      return { error: 'Tantangan MFA telah kedaluwarsa.', code: 'CHALLENGE_EXPIRED' };
+    }
+    // Atomically mark consumed BEFORE verification to prevent replay
+    record.consumedAtMs = nowMs;
+    this.persistence?.persistChallenge(record);
+    return { ok: true };
+  }
+
+  async initiatePasskeyRegistration(
+    actor: ActorContext,
+    meta?: RequestMeta,
+    nowMs = Date.now(),
+  ) {
+    const fresh = this.assertFreshVerificationForMfaChange(actor, nowMs);
+    if (!fresh.ok) {
+      return { error: fresh.message, code: fresh.code, requiredMethod: fresh.requiredMethod };
+    }
+    const cfgRes = resolveWebAuthnConfig();
+    if ('error' in cfgRes) {
+      return { error: cfgRes.error, code: 'WEBAUTHN_CONFIG_ERROR' as const };
+    }
+    const challengeRec = this.createMfaChallenge(actor, 'passkey_register', nowMs);
+    const existingPasskeys = this.getUserPasskeys(actor.user.id);
+    const options = await createPasskeyRegistrationOptions({
+      config: cfgRes.config,
+      userId: actor.user.id,
+      userName: actor.user.username ?? actor.user.displayName ?? actor.user.id,
+      userDisplayName: actor.user.displayName || actor.user.username || 'Pengguna',
+      challenge: challengeRec.challenge,
+      existingPasskeys,
+    });
+    this.forensicAudit.append({
+      actorId: actor.user.id,
+      actorUsername: actor.user.username ?? actor.user.displayName,
+      actorRole: actor.activeRole,
+      action: 'auth.passkey.register_initiated',
+      targetId: actor.user.id,
+      outcome: 'success',
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+    });
+    return {
+      options,
+      challenge_expires_at: new Date(challengeRec.expiresAtMs).toISOString(),
+    };
+  }
+
+  async verifyPasskeyRegistrationForActor(
+    actor: ActorContext,
+    input: { response: unknown; name?: string },
+    meta?: RequestMeta,
+    nowMs = Date.now(),
+  ) {
+    const fresh = this.assertFreshVerificationForMfaChange(actor, nowMs);
+    if (!fresh.ok) {
+      return { error: fresh.message, code: fresh.code, requiredMethod: fresh.requiredMethod };
+    }
+    const cfgRes = resolveWebAuthnConfig();
+    if ('error' in cfgRes) {
+      return { error: cfgRes.error, code: 'WEBAUTHN_CONFIG_ERROR' as const };
+    }
+
+    // Extract challenge from clientDataJSON
+    let clientChallenge: string | undefined;
+    try {
+      const resp = input.response as { response?: { clientDataJSON?: string } };
+      if (resp?.response?.clientDataJSON) {
+        const decoded = JSON.parse(
+          Buffer.from(resp.response.clientDataJSON, 'base64url').toString('utf8'),
+        ) as { challenge?: string };
+        clientChallenge = decoded.challenge;
+      }
+    } catch {
+      return { error: 'Payload registrasi passkey tidak valid.', code: 'INVALID_WEBAUTHN' as const };
+    }
+    if (!clientChallenge) {
+      return { error: 'Tantangan passkey tidak ditemukan.', code: 'CHALLENGE_INVALID' as const };
+    }
+
+    const consumed = this.consumeMfaChallenge(actor, clientChallenge, 'passkey_register', nowMs);
+    if ('error' in consumed) {
+      return { error: consumed.error, code: consumed.code };
+    }
+
+    let verification: Awaited<ReturnType<typeof verifyPasskeyRegistration>>;
+    try {
+      verification = await verifyPasskeyRegistration({
+        config: cfgRes.config,
+        response: input.response as Parameters<typeof verifyPasskeyRegistration>[0]['response'],
+        expectedChallenge: clientChallenge,
+      });
+    } catch (err) {
+      this.forensicAudit.append({
+        actorId: actor.user.id,
+        actorUsername: actor.user.username ?? actor.user.displayName,
+        actorRole: actor.activeRole,
+        action: 'auth.passkey.register',
+        targetId: actor.user.id,
+        outcome: 'failure',
+        ip: meta?.ip,
+        userAgent: meta?.userAgent,
+        afterSummary: { reason: err instanceof Error ? err.message : 'verification_error' },
+      });
+      return {
+        error: err instanceof Error ? err.message : 'Verifikasi registrasi passkey gagal.',
+        code: 'INVALID_WEBAUTHN' as const,
+      };
+    }
+
+    if (!verification.verified || !verification.registrationInfo) {
+      return { error: 'Verifikasi registrasi passkey gagal.', code: 'INVALID_WEBAUTHN' as const };
+    }
+
+    const { credential, credentialDeviceType, credentialBackedUp, aaguid } =
+      verification.registrationInfo;
+
+    const duplicate = [...this.passkeys.values()].find(
+      (pk) => pk.credentialId === credential.id,
+    );
+    if (duplicate) {
+      return { error: 'Passkey ini sudah terdaftar.', code: 'CONFLICT' as const };
+    }
+
+    const wasEnrolled = this.hasAnyMfaEnrolled(actor.user.id);
+    const existingCount = this.getUserPasskeys(actor.user.id).length;
+    const passkeyName = input.name?.trim() || `Passkey ${existingCount + 1}`;
+    const nowIso = new Date(nowMs).toISOString();
+    const passkey: StoredPasskey = {
+      id: crypto.randomUUID(),
+      userId: actor.user.id,
+      credentialId: credential.id,
+      publicKey: uint8ArrayToBase64Url(credential.publicKey),
+      counter: credential.counter,
+      transports: credential.transports ?? [],
+      deviceType: credentialDeviceType,
+      backedUp: credentialBackedUp,
+      aaguid: aaguid || undefined,
+      name: passkeyName,
+      createdAt: nowIso,
+    };
+
+    this.passkeys.set(passkey.id, passkey);
+    this.persistence?.persistPasskey(passkey);
+
+    let recoveryCodes: string[] | undefined;
+    if (!wasEnrolled && this.getRecoveryCodeCount(actor.user.id) === 0) {
+      const recovery = generateRecoveryCodes(8);
+      recoveryCodes = recovery.plain;
+      if (actor.user.id === SUPERADMIN_USER_ID) {
+        this.superadminMfa.recoveryCodeHashes = recovery.hashes;
+        this.persistence?.persistSuperadminMfa(this.superadminMfa);
+      } else {
+        actor.user.totpRecoveryCodeHashes = recovery.hashes;
+        this.persistence?.persistUser(actor.user);
+      }
+    }
+
+    if (actor.sessionToken) {
+      const found = this.findSession(actor.sessionToken);
+      if (found) {
+        found.session.mfaVerified = true;
+        found.session.mfaVerifiedAtMs = nowMs;
+        this.persistence?.persistSession(found.session);
+      }
+    }
+
+    const revokedOtherSessions = !wasEnrolled
+      ? this.revokeOtherSessions(actor.user.id, actor.sessionToken)
+      : 0;
+
+    this.forensicAudit.append({
+      actorId: actor.user.id,
+      actorUsername: actor.user.username ?? actor.user.displayName,
+      actorRole: actor.activeRole,
+      action: 'auth.passkey.register',
+      targetId: passkey.id,
+      outcome: 'success',
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+      afterSummary: {
+        passkey_name: passkey.name,
+        device_type: passkey.deviceType,
+        first_activation: !wasEnrolled,
+        revoked_other_sessions: revokedOtherSessions,
+      },
+    });
+
+    return {
+      ok: true as const,
+      passkey: {
+        id: passkey.id,
+        name: passkey.name,
+        device_type: passkey.deviceType,
+        backed_up: passkey.backedUp,
+        transports: passkey.transports,
+        created_at: passkey.createdAt,
+        last_used_at: null,
+      },
+      recoveryCodes,
+      revokedOtherSessions,
+    };
+  }
+
+  async initiatePasskeyAuthentication(
+    actor: ActorContext,
+    purpose: 'passkey_auth' | 'step_up' = 'passkey_auth',
+    meta?: RequestMeta,
+    nowMs = Date.now(),
+  ) {
+    const passkeys = this.getUserPasskeys(actor.user.id);
+    if (passkeys.length === 0) {
+      return { error: 'Tidak ada passkey terdaftar pada akun ini.', code: 'PASSKEY_NOT_ENROLLED' as const };
+    }
+    const cfgRes = resolveWebAuthnConfig();
+    if ('error' in cfgRes) {
+      return { error: cfgRes.error, code: 'WEBAUTHN_CONFIG_ERROR' as const };
+    }
+    const challengeRec = this.createMfaChallenge(actor, purpose, nowMs);
+    const options = await createPasskeyAuthenticationOptions({
+      config: cfgRes.config,
+      challenge: challengeRec.challenge,
+      allowPasskeys: passkeys,
+    });
+    this.forensicAudit.append({
+      actorId: actor.user.id,
+      actorUsername: actor.user.username ?? actor.user.displayName,
+      actorRole: actor.activeRole,
+      action: purpose === 'step_up' ? 'auth.passkey.step_up_initiated' : 'auth.passkey.auth_initiated',
+      targetId: actor.user.id,
+      outcome: 'success',
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+    });
+    return {
+      options,
+      challenge_expires_at: new Date(challengeRec.expiresAtMs).toISOString(),
+    };
+  }
+
+  async verifyPasskeyAuthenticationForActor(
+    actor: ActorContext,
+    input: { response: unknown; purpose?: 'passkey_auth' | 'step_up' },
+    meta?: RequestMeta,
+    nowMs = Date.now(),
+  ) {
+    const purpose = input.purpose ?? 'passkey_auth';
+    const cfgRes = resolveWebAuthnConfig();
+    if ('error' in cfgRes) {
+      return { error: cfgRes.error, code: 'WEBAUTHN_CONFIG_ERROR' as const };
+    }
+
+    let clientChallenge: string | undefined;
+    let credentialId: string | undefined;
+    try {
+      const resp = input.response as { id?: string; response?: { clientDataJSON?: string } };
+      credentialId = resp?.id;
+      if (resp?.response?.clientDataJSON) {
+        const decoded = JSON.parse(
+          Buffer.from(resp.response.clientDataJSON, 'base64url').toString('utf8'),
+        ) as { challenge?: string };
+        clientChallenge = decoded.challenge;
+      }
+    } catch {
+      return { error: 'Payload autentikasi passkey tidak valid.', code: 'INVALID_WEBAUTHN' as const };
+    }
+    if (!clientChallenge || !credentialId) {
+      return { error: 'Tantangan atau ID passkey tidak ditemukan.', code: 'CHALLENGE_INVALID' as const };
+    }
+
+    const consumed = this.consumeMfaChallenge(actor, clientChallenge, purpose, nowMs);
+    if ('error' in consumed) {
+      return { error: consumed.error, code: consumed.code };
+    }
+
+    const passkey = this.getUserPasskeys(actor.user.id).find(
+      (pk) => pk.credentialId === credentialId,
+    );
+    if (!passkey) {
+      return { error: 'Passkey tidak dikenali untuk akun ini.', code: 'INVALID_WEBAUTHN' as const };
+    }
+
+    let verification: Awaited<ReturnType<typeof verifyPasskeyAuthentication>>;
+    try {
+      verification = await verifyPasskeyAuthentication({
+        config: cfgRes.config,
+        response: input.response as Parameters<typeof verifyPasskeyAuthentication>[0]['response'],
+        expectedChallenge: clientChallenge,
+        passkey,
+      });
+    } catch (err) {
+      this.forensicAudit.append({
+        actorId: actor.user.id,
+        actorUsername: actor.user.username ?? actor.user.displayName,
+        actorRole: actor.activeRole,
+        action: purpose === 'step_up' ? 'auth.passkey.step_up' : 'auth.passkey.verify',
+        targetId: passkey.id,
+        outcome: 'failure',
+        ip: meta?.ip,
+        userAgent: meta?.userAgent,
+        afterSummary: { reason: err instanceof Error ? err.message : 'verification_error' },
+      });
+      return {
+        error: err instanceof Error ? err.message : 'Verifikasi passkey gagal.',
+        code: 'INVALID_WEBAUTHN' as const,
+      };
+    }
+
+    if (!verification.verified) {
+      return { error: 'Verifikasi passkey gagal.', code: 'INVALID_WEBAUTHN' as const };
+    }
+
+    passkey.counter = verification.authenticationInfo.newCounter;
+    passkey.backedUp = verification.authenticationInfo.credentialBackedUp;
+    passkey.lastUsedAt = new Date(nowMs).toISOString();
+    this.persistence?.persistPasskey(passkey);
+
+    if (actor.sessionToken) {
+      const found = this.findSession(actor.sessionToken);
+      if (found) {
+        found.session.mfaVerified = true;
+        found.session.mfaVerifiedAtMs = nowMs;
+        if (purpose === 'step_up') {
+          found.session.reauthVerifiedAtMs = nowMs;
+        }
+        this.persistence?.persistSession(found.session);
+      }
+    }
+
+    this.forensicAudit.append({
+      actorId: actor.user.id,
+      actorUsername: actor.user.username ?? actor.user.displayName,
+      actorRole: actor.activeRole,
+      action: purpose === 'step_up' ? 'auth.passkey.step_up' : 'auth.passkey.verify',
+      targetId: passkey.id,
+      outcome: 'success',
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+      afterSummary: { passkey_name: passkey.name, new_counter: passkey.counter },
+    });
+
+    return {
+      ok: true as const,
+      passkey: {
+        id: passkey.id,
+        name: passkey.name,
+        last_used_at: passkey.lastUsedAt,
+      },
+    };
+  }
+
+  renamePasskey(
+    actor: ActorContext,
+    passkeyId: string,
+    newName: string,
+    meta?: RequestMeta,
+  ) {
+    const passkey = this.passkeys.get(passkeyId);
+    if (!passkey || passkey.userId !== actor.user.id) {
+      return { error: 'Passkey tidak ditemukan.', code: 'NOT_FOUND' as const };
+    }
+    const trimmed = newName.trim();
+    if (!trimmed || trimmed.length > 80) {
+      return { error: 'Nama passkey harus 1–80 karakter.', code: 'VALIDATION_ERROR' as const };
+    }
+    const before = { name: passkey.name };
+    passkey.name = trimmed;
+    this.persistence?.persistPasskey(passkey);
+    this.forensicAudit.append({
+      actorId: actor.user.id,
+      actorUsername: actor.user.username ?? actor.user.displayName,
+      actorRole: actor.activeRole,
+      action: 'auth.passkey.rename',
+      targetId: passkey.id,
+      outcome: 'success',
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+      beforeSummary: before,
+      afterSummary: { name: passkey.name },
+    });
+    return {
+      ok: true as const,
+      passkey: {
+        id: passkey.id,
+        name: passkey.name,
+        device_type: passkey.deviceType,
+        backed_up: passkey.backedUp,
+        transports: passkey.transports,
+        created_at: passkey.createdAt,
+        last_used_at: passkey.lastUsedAt ?? null,
+      },
+    };
+  }
+
+  deletePasskey(
+    actor: ActorContext,
+    passkeyId: string,
+    meta?: RequestMeta,
+    nowMs = Date.now(),
+  ) {
+    const fresh = this.assertFreshVerificationForMfaChange(actor, nowMs);
+    if (!fresh.ok) {
+      return { error: fresh.message, code: fresh.code, requiredMethod: fresh.requiredMethod };
+    }
+    const passkey = this.passkeys.get(passkeyId);
+    if (!passkey || passkey.userId !== actor.user.id) {
+      return { error: 'Passkey tidak ditemukan.', code: 'NOT_FOUND' as const };
+    }
+
+    const userPasskeys = this.getUserPasskeys(actor.user.id);
+    const hasTotp = this.isTotpEnabled(actor.user.id);
+    const isLastMethod = userPasskeys.length <= 1 && !hasTotp;
+    if (isLastMethod && this.requiresMfaForAccount(actor.user)) {
+      return {
+        error: 'Akun dengan peran wajib MFA tidak boleh menghapus metode MFA terakhir.',
+        code: 'MFA_LAST_METHOD_REQUIRED' as const,
+      };
+    }
+
+    this.passkeys.delete(passkey.id);
+    this.persistence?.deletePasskey(passkey.id);
+
+    if (isLastMethod) {
+      // Optional account disabled its last MFA method -> clear recovery codes
+      if (actor.user.id === SUPERADMIN_USER_ID) {
+        this.superadminMfa.recoveryCodeHashes = [];
+        this.persistence?.persistSuperadminMfa(this.superadminMfa);
+      } else {
+        actor.user.totpRecoveryCodeHashes = [];
+        this.persistence?.persistUser(actor.user);
+      }
+    }
+
+    this.forensicAudit.append({
+      actorId: actor.user.id,
+      actorUsername: actor.user.username ?? actor.user.displayName,
+      actorRole: actor.activeRole,
+      action: 'auth.passkey.delete',
+      targetId: passkey.id,
+      outcome: 'success',
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+      beforeSummary: { name: passkey.name },
+      afterSummary: { mfa_enabled: this.hasAnyMfaEnrolled(actor.user.id) },
+    });
+
+    return { ok: true as const, mfa_enabled: this.hasAnyMfaEnrolled(actor.user.id) };
+  }
+
+  disableTotp(
+    actor: ActorContext,
+    meta?: RequestMeta,
+    nowMs = Date.now(),
+  ) {
+    const fresh = this.assertFreshVerificationForMfaChange(actor, nowMs);
+    if (!fresh.ok) {
+      return { error: fresh.message, code: fresh.code, requiredMethod: fresh.requiredMethod };
+    }
+    if (!this.isTotpEnabled(actor.user.id)) {
+      return { error: 'TOTP belum diaktifkan.', code: 'VALIDATION_ERROR' as const };
+    }
+    const passkeyCount = this.getUserPasskeys(actor.user.id).length;
+    const isLastMethod = passkeyCount === 0;
+    if (isLastMethod && this.requiresMfaForAccount(actor.user)) {
+      return {
+        error: 'Akun dengan peran wajib MFA tidak boleh menonaktifkan metode MFA terakhir.',
+        code: 'MFA_LAST_METHOD_REQUIRED' as const,
+      };
+    }
+
+    if (actor.user.id === SUPERADMIN_USER_ID) {
+      this.superadminMfa.totpEnabled = false;
+      this.superadminMfa.totpSecretEncrypted = undefined;
+      this.superadminMfa.totpPendingSecretEncrypted = undefined;
+      if (isLastMethod) {
+        this.superadminMfa.recoveryCodeHashes = [];
+        this.superadminMfa.pendingRecoveryCodeHashes = [];
+      }
+      this.persistence?.persistSuperadminMfa(this.superadminMfa);
+    } else {
+      actor.user.totpEnabled = false;
+      actor.user.totpSecretEncrypted = undefined;
+      actor.user.totpPendingSecretEncrypted = undefined;
+      if (isLastMethod) {
+        actor.user.totpRecoveryCodeHashes = [];
+        actor.user.totpPendingRecoveryCodeHashes = [];
+      }
+      this.persistence?.persistUser(actor.user);
+    }
+
+    this.forensicAudit.append({
+      actorId: actor.user.id,
+      actorUsername: actor.user.username ?? actor.user.displayName,
+      actorRole: actor.activeRole,
+      action: 'auth.totp.disable',
+      targetId: actor.user.id,
+      outcome: 'success',
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+      afterSummary: { totp_enabled: false, mfa_enabled: this.hasAnyMfaEnrolled(actor.user.id) },
+    });
+
+    return { ok: true as const, mfa_enabled: this.hasAnyMfaEnrolled(actor.user.id) };
+  }
+
+  regenerateRecoveryCodes(
+    actor: ActorContext,
+    meta?: RequestMeta,
+    nowMs = Date.now(),
+  ) {
+    const fresh = this.assertFreshVerificationForMfaChange(actor, nowMs);
+    if (!fresh.ok) {
+      return { error: fresh.message, code: fresh.code, requiredMethod: fresh.requiredMethod };
+    }
+    if (!this.hasAnyMfaEnrolled(actor.user.id)) {
+      return {
+        error: 'Aktifkan minimal satu metode MFA sebelum membuat kode pemulihan.',
+        code: 'MFA_NOT_ENROLLED' as const,
+      };
+    }
+    const recovery = generateRecoveryCodes(8);
+    if (actor.user.id === SUPERADMIN_USER_ID) {
+      this.superadminMfa.recoveryCodeHashes = recovery.hashes;
+      this.persistence?.persistSuperadminMfa(this.superadminMfa);
+    } else {
+      actor.user.totpRecoveryCodeHashes = recovery.hashes;
+      this.persistence?.persistUser(actor.user);
+    }
+    this.forensicAudit.append({
+      actorId: actor.user.id,
+      actorUsername: actor.user.username ?? actor.user.displayName,
+      actorRole: actor.activeRole,
+      action: 'auth.mfa.recovery_codes.regenerate',
+      targetId: actor.user.id,
+      outcome: 'success',
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+      afterSummary: { recovery_codes_count: recovery.plain.length },
+    });
+    return { ok: true as const, recoveryCodes: recovery.plain };
+  }
+
+  resetUserMfa(
+    actor: ActorContext,
+    targetUserId: string,
+    reason?: string,
+    meta?: RequestMeta,
+    nowMs = Date.now(),
+  ) {
+    if (actor.activeRole !== SUPERADMIN_ROLE) {
+      return { error: 'Hanya superadmin yang dapat mereset MFA pengguna.', code: 'FORBIDDEN' as const };
+    }
+    const fresh = this.assertFreshVerificationForMfaChange(actor, nowMs);
+    if (!fresh.ok) {
+      return { error: fresh.message, code: fresh.code, requiredMethod: fresh.requiredMethod };
+    }
+    if (targetUserId === SUPERADMIN_USER_ID) {
+      return { error: 'Reset MFA superadmin tidak dapat dilakukan melalui endpoint ini.', code: 'FORBIDDEN' as const };
+    }
+    const target = this.users.get(targetUserId);
+    if (!target || target.status === 'archived') {
+      return { error: 'Pengguna tidak ditemukan.', code: 'NOT_FOUND' as const };
+    }
+
+    const prevPasskeys = this.getUserPasskeys(target.id);
+    const before = {
+      totp_enabled: Boolean(target.totpEnabled),
+      passkey_count: prevPasskeys.length,
+      recovery_codes_remaining: target.totpRecoveryCodeHashes?.length ?? 0,
+    };
+
+    target.totpEnabled = false;
+    target.totpSecretEncrypted = undefined;
+    target.totpPendingSecretEncrypted = undefined;
+    target.totpRecoveryCodeHashes = [];
+    target.totpPendingRecoveryCodeHashes = [];
+    target.mfaVerified = false;
+    this.persistence?.persistUser(target);
+
+    for (const pk of prevPasskeys) {
+      this.passkeys.delete(pk.id);
+    }
+    this.persistence?.deleteUserPasskeys(target.id);
+
+    for (const [ch, rec] of this.mfaChallenges.entries()) {
+      if (rec.userId === target.id) {
+        this.mfaChallenges.delete(ch);
+      }
+    }
+    this.persistence?.deleteUserChallenges(target.id);
+
+    const revokedSessions = this.revokeSessionsInternal(target.id);
+
+    this.forensicAudit.append({
+      actorId: actor.user.id,
+      actorUsername: actor.user.username ?? actor.user.displayName,
+      actorRole: actor.activeRole,
+      action: 'user.mfa.reset',
+      targetId: target.id,
+      outcome: 'success',
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+      beforeSummary: before,
+      afterSummary: {
+        totp_enabled: false,
+        passkey_count: 0,
+        recovery_codes_remaining: 0,
+        revoked_sessions: revokedSessions,
+        reason: reason?.trim() || null,
+      },
+    });
+
+    return {
+      ok: true as const,
+      user: this.toSafeUser(target),
+      revokedSessions,
+      removedPasskeys: prevPasskeys.length,
+    };
+  }
+
   initiateTotpSetup(
     actor: ActorContext,
     meta?: RequestMeta,
-  ): { secret: string; otpauthUri: string; recoveryCodes: string[] } {
+    nowMs = Date.now(),
+  ):
+    | { secret: string; otpauthUri: string; recoveryCodes: string[] }
+    | { error: string; code: 'REAUTH_REQUIRED' | 'STEP_UP_REQUIRED'; requiredMethod: 'primary' | 'mfa' } {
+    const fresh = this.assertFreshVerificationForMfaChange(actor, nowMs);
+    if (!fresh.ok) {
+      return { error: fresh.message, code: fresh.code, requiredMethod: fresh.requiredMethod };
+    }
     const secret = generateTotpSecret();
     const encrypted = encryptSecret(secret);
-    const recovery = generateRecoveryCodes(8);
+    const hasExistingRecovery = this.getRecoveryCodeCount(actor.user.id) > 0;
+    const recovery = hasExistingRecovery ? { plain: [], hashes: [] } : generateRecoveryCodes(8);
 
     if (actor.user.id === SUPERADMIN_USER_ID) {
       this.superadminMfa.totpPendingSecretEncrypted = encrypted;
@@ -1052,7 +1976,8 @@ export class AccessStore {
     actor: ActorContext,
     code: string,
     meta?: RequestMeta,
-  ): { ok: true } | { error: string } {
+    nowMs = Date.now(),
+  ): { ok: true; revokedOtherSessions: number } | { error: string } {
     const pendingEncrypted =
       actor.user.id === SUPERADMIN_USER_ID
         ? this.superadminMfa.totpPendingSecretEncrypted
@@ -1076,17 +2001,23 @@ export class AccessStore {
       return { error: 'Kode TOTP tidak valid.' };
     }
 
+    const wasEnrolled = this.hasAnyMfaEnrolled(actor.user.id);
+
     if (actor.user.id === SUPERADMIN_USER_ID) {
       this.superadminMfa.totpSecretEncrypted = pendingEncrypted;
       this.superadminMfa.totpPendingSecretEncrypted = undefined;
-      this.superadminMfa.recoveryCodeHashes = [...this.superadminMfa.pendingRecoveryCodeHashes];
+      if (this.superadminMfa.pendingRecoveryCodeHashes.length > 0) {
+        this.superadminMfa.recoveryCodeHashes = [...this.superadminMfa.pendingRecoveryCodeHashes];
+      }
       this.superadminMfa.pendingRecoveryCodeHashes = [];
       this.superadminMfa.totpEnabled = true;
       this.persistence?.persistSuperadminMfa(this.superadminMfa);
     } else {
       actor.user.totpSecretEncrypted = pendingEncrypted;
       actor.user.totpPendingSecretEncrypted = undefined;
-      actor.user.totpRecoveryCodeHashes = [...(actor.user.totpPendingRecoveryCodeHashes ?? [])];
+      if ((actor.user.totpPendingRecoveryCodeHashes ?? []).length > 0) {
+        actor.user.totpRecoveryCodeHashes = [...(actor.user.totpPendingRecoveryCodeHashes ?? [])];
+      }
       actor.user.totpPendingRecoveryCodeHashes = [];
       actor.user.totpEnabled = true;
       this.persistence?.persistUser(actor.user);
@@ -1096,9 +2027,14 @@ export class AccessStore {
       const found = this.findSession(actor.sessionToken);
       if (found) {
         found.session.mfaVerified = true;
+        found.session.mfaVerifiedAtMs = nowMs;
         this.persistence?.persistSession(found.session);
       }
     }
+
+    const revokedOtherSessions = !wasEnrolled
+      ? this.revokeOtherSessions(actor.user.id, actor.sessionToken)
+      : 0;
 
     this.forensicAudit.append({
       actorId: actor.user.id,
@@ -1109,31 +2045,42 @@ export class AccessStore {
       outcome: 'success',
       ip: meta?.ip,
       userAgent: meta?.userAgent,
+      afterSummary: {
+        first_activation: !wasEnrolled,
+        revoked_other_sessions: revokedOtherSessions,
+      },
     });
-    return { ok: true };
+    return { ok: true, revokedOtherSessions };
   }
 
   verifyTotpForSession(
     actor: ActorContext,
     codeOrRecovery: string,
     meta?: RequestMeta,
+    nowMs = Date.now(),
   ): { ok: true; usedRecoveryCode: boolean } | { error: string } {
     const isSuper = actor.user.id === SUPERADMIN_USER_ID;
     const encrypted = isSuper
       ? this.superadminMfa.totpSecretEncrypted
       : actor.user.totpSecretEncrypted;
-    if (!encrypted) {
+    const hashes = isSuper
+      ? this.superadminMfa.recoveryCodeHashes
+      : (actor.user.totpRecoveryCodeHashes ?? []);
+
+    if (!encrypted && hashes.length === 0) {
       return { error: 'TOTP belum diaktifkan.' };
     }
-    const secret = decryptSecret(encrypted);
-    let matched = verifyTotpCode(secret, codeOrRecovery);
+
+    let matched = false;
     let usedRecoveryCode = false;
 
-    if (!matched) {
+    if (encrypted) {
+      const secret = decryptSecret(encrypted);
+      matched = verifyTotpCode(secret, codeOrRecovery);
+    }
+
+    if (!matched && hashes.length > 0) {
       const hashed = hashRecoveryCode(codeOrRecovery);
-      const hashes = isSuper
-        ? this.superadminMfa.recoveryCodeHashes
-        : (actor.user.totpRecoveryCodeHashes ?? []);
       const idx = hashes.indexOf(hashed);
       if (idx !== -1) {
         hashes.splice(idx, 1);
@@ -1165,6 +2112,8 @@ export class AccessStore {
       const found = this.findSession(actor.sessionToken);
       if (found) {
         found.session.mfaVerified = true;
+        found.session.mfaVerifiedAtMs = nowMs;
+        found.session.reauthVerifiedAtMs = nowMs;
         this.persistence?.persistSession(found.session);
       }
     }
@@ -1272,6 +2221,8 @@ export class AccessStore {
   }
 
   toSafeUser(user: UserProfile) {
+    const passkeyCount = this.getUserPasskeys(user.id).length;
+    const totpEnabled = this.isTotpEnabled(user.id);
     return {
       id: user.id,
       username: user.username ?? null,
@@ -1281,7 +2232,10 @@ export class AccessStore {
       roles: user.roles,
       google_linked: user.googleLinked,
       rejection_reason: user.rejectionReason ?? null,
-      totp_enabled: Boolean(user.totpEnabled),
+      totp_enabled: totpEnabled,
+      passkey_count: passkeyCount,
+      mfa_enabled: totpEnabled || passkeyCount > 0,
+      mfa_required: this.requiresMfaForAccount(user),
       must_change_password: Boolean(user.mustChangePassword),
       active_sessions: [...this.sessions.values()].filter((s) => s.userId === user.id && !s.isSeed)
         .length,

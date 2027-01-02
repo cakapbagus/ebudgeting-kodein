@@ -64,6 +64,13 @@
       "when": 1798802487175,
       "tag": "0008_drop_profiles_email",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798802487176,
+      "tag": "0009_mfa_passkeys_and_challenges",
+      "breakpoints": true
     }
   ]
 }

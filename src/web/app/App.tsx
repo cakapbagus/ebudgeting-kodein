@@ -1,7 +1,10 @@
 import { hasRolePermission, ROLES, type RoleCode, SUPERADMIN_ROLE } from '@shared/permissions';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Settings } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { MfaStepUpModal } from '../components/MfaStepUpModal';
+import type { FreshAuthRequirement } from '../lib/mfa';
 import { AccountPage } from '../pages/AccountPage';
 import { AuditPage } from '../pages/AuditPage';
 import { BudgetPage } from '../pages/BudgetPage';
@@ -95,7 +98,6 @@ const NAV_ITEMS = [
     check: (r: RoleCode) => hasRolePermission(r, 'report.read'),
   },
   { path: '/notifikasi', label: 'Notifikasi', check: () => true },
-  { path: '/akun', label: 'Akun', check: () => true },
   {
     path: '/admin',
     label: 'Administrasi',
@@ -122,6 +124,28 @@ function GuardedRoute({
   return <>{children}</>;
 }
 
+function AccountShortcut({ name, onOpen }: { name: string; onOpen?: () => void }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <span className="truncate text-xs font-semibold text-[#172D36]">{name}</span>
+      <NavLink
+        to="/akun"
+        end
+        onClick={onOpen}
+        aria-label="Akun Saya"
+        title="Akun Saya"
+        className={({ isActive }) =>
+          `grid size-11 shrink-0 place-items-center rounded-lg focus-visible:outline-2 focus-visible:outline-[#00645C] ${
+            isActive ? 'bg-[#DCF5F0] text-[#00564F]' : 'text-[#475D68] hover:bg-[#F4F7F8]'
+          }`
+        }
+      >
+        <Settings aria-hidden="true" size={18} />
+      </NavLink>
+    </div>
+  );
+}
+
 function AppShell({
   session,
   onLogout,
@@ -141,6 +165,14 @@ function AppShell({
 
   const [role, setRole] = useState<RoleCode>(initialRole);
   const [switchingRole, setSwitchingRole] = useState(false);
+  const [roleSwitchNotice, setRoleSwitchNotice] = useState<{
+    message: string;
+    needsSetup: boolean;
+  } | null>(null);
+  const [roleSwitchStepUp, setRoleSwitchStepUp] = useState<{
+    nextRole: RoleCode;
+    requirement: FreshAuthRequirement;
+  } | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine);
   const location = useLocation();
@@ -170,6 +202,7 @@ function AppShell({
   const handleRoleChange = async (nextRole: RoleCode) => {
     if (!userRoles.includes(nextRole) || nextRole === role) return;
     setSwitchingRole(true);
+    setRoleSwitchNotice(null);
     try {
       const res = await fetch('/api/app/akun/peran-aktif', {
         method: 'PATCH',
@@ -184,11 +217,38 @@ function AppShell({
         await onRefreshSession();
         const allowedPaths = NAV_ITEMS.filter((item) => item.check(nextRole)).map((i) => i.path);
         const isAllowed =
+          location.pathname === '/akun' ||
           allowedPaths.includes(location.pathname as (typeof allowedPaths)[number]) ||
           location.pathname.startsWith('/pengajuan/');
         if (!isAllowed) {
           navigate('/', { replace: true });
         }
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        code?: string;
+        message?: string;
+      };
+      if (res.status === 403 && data.code === 'MFA_SETUP_REQUIRED') {
+        setRoleSwitchNotice({
+          message:
+            data.message ??
+            `Aktifkan MFA terlebih dahulu sebelum beralih ke peran ${ROLE_LABELS[nextRole]}.`,
+          needsSetup: true,
+        });
+      } else if (res.status === 403 && data.code === 'MFA_REQUIRED') {
+        setRoleSwitchStepUp({
+          nextRole,
+          requirement: {
+            code: 'STEP_UP_REQUIRED',
+            requiredMethod: 'mfa',
+            message:
+              data.message ??
+              `Verifikasi MFA diperlukan sebelum beralih ke peran ${ROLE_LABELS[nextRole]}.`,
+          },
+        });
+      } else if (data.message) {
+        setRoleSwitchNotice({ message: data.message, needsSetup: false });
       }
     } finally {
       setSwitchingRole(false);
@@ -204,6 +264,34 @@ function AppShell({
         >
           Koneksi terputus. Sambungkan kembali untuk memeriksa status dan melanjutkan tindakan
           keuangan.
+        </div>
+      )}
+
+      {roleSwitchNotice && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-center gap-3 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-950"
+        >
+          <span>{roleSwitchNotice.message}</span>
+          {roleSwitchNotice.needsSetup && (
+            <button
+              type="button"
+              onClick={() => {
+                setRoleSwitchNotice(null);
+                navigate('/akun');
+              }}
+              className="rounded-lg bg-[#00645C] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#004F48]"
+            >
+              Aktifkan MFA di Akun Saya
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setRoleSwitchNotice(null)}
+            className="text-amber-900 hover:underline"
+          >
+            Tutup
+          </button>
         </div>
       )}
 
@@ -281,12 +369,7 @@ function AppShell({
           </div>
 
           <div className="mt-6 border-t border-[#D9E2E5] pt-4 text-xs">
-            <p className="truncate font-semibold text-[#172D36]">
-              {session.profile?.display_name ?? 'Pengguna'}
-            </p>
-            <p className="truncate text-[#475D68]">
-              {session.profile?.username ? `@${session.profile.username}` : 'Google SSO'}
-            </p>
+            <AccountShortcut name={session.profile?.display_name ?? 'Pengguna'} />
             <button
               type="button"
               onClick={() => void onLogout()}
@@ -454,12 +537,10 @@ function AppShell({
               ))}
             </nav>
             <div className="mt-4 border-t border-[#D9E2E5] pt-3 text-xs">
-              <p className="truncate font-semibold text-[#172D36]">
-                {session.profile?.display_name ?? 'Pengguna'}
-              </p>
-              <p className="truncate text-[#475D68]">
-                {session.profile?.username ? `@${session.profile.username}` : 'Google SSO'}
-              </p>
+              <AccountShortcut
+                name={session.profile?.display_name ?? 'Pengguna'}
+                onOpen={() => setDrawerOpen(false)}
+              />
               <button
                 type="button"
                 onClick={() => {
@@ -515,6 +596,21 @@ function AppShell({
           Lainnya
         </button>
       </nav>
+
+      {roleSwitchStepUp && (
+        <MfaStepUpModal
+          requirement={roleSwitchStepUp.requirement}
+          mfa={session.mfa ?? null}
+          hasPassword={false}
+          googleLinked={false}
+          onClose={() => setRoleSwitchStepUp(null)}
+          onVerified={async () => {
+            const targetRole = roleSwitchStepUp.nextRole;
+            setRoleSwitchStepUp(null);
+            await handleRoleChange(targetRole);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -535,8 +631,8 @@ function SuperadminShell({
   return (
     <div className="min-h-screen bg-[#F4F7F8] text-[#172D36]">
       <header className="sticky top-0 z-20 border-b border-[#D9E2E5] bg-white px-4 py-3">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="font-bold text-[#00645C]">Superadmin KODEIN</span>
             <nav className="flex gap-1">
               {nav.map((item) => (
@@ -554,8 +650,8 @@ function SuperadminShell({
               ))}
             </nav>
           </div>
-          <div className="flex items-center gap-3 text-xs">
-            <span className="hidden sm:inline text-[#52656D]">superadmin</span>
+          <div className="flex min-w-0 items-center gap-3 text-xs">
+            <AccountShortcut name={session.profile?.display_name ?? 'Superadmin'} />
             <button
               type="button"
               onClick={() => void onLogout()}
@@ -576,8 +672,12 @@ function SuperadminShell({
 
       <main className="mx-auto max-w-6xl p-4 sm:p-6">
         <Routes>
-          <Route path="/pengguna" element={<UsersPage />} />
+          <Route
+            path="/pengguna"
+            element={<UsersPage isSuperadmin={true} actorMfa={session.mfa ?? null} />}
+          />
           <Route path="/audit" element={<AuditPage />} />
+          <Route path="/akun" element={<AccountPage />} />
           <Route path="*" element={<Navigate to="/pengguna" replace />} />
         </Routes>
       </main>
@@ -642,6 +742,8 @@ function AuthGate() {
 
   const needsAuthFlow =
     !session?.authenticated ||
+    session.requires_mfa_setup ||
+    session.requires_mfa_verify ||
     session.requires_totp_setup ||
     session.requires_totp_verify ||
     session.requires_password_change;

@@ -3,21 +3,25 @@ import { and, asc, eq, gt, isNotNull, isNull } from 'drizzle-orm';
 import { createDb } from '../db/client.js';
 import {
   auditLogs,
+  mfaChallenges,
   profiles,
   roles,
   sessions,
   superadminMfa,
+  userPasskeys,
   userRoles,
 } from '../db/schema/index.js';
 import type { ForensicAuditEntry } from './audit';
 import {
   type AccessStore,
   hashToken,
+  type MfaChallengeRecord,
   type SessionRecord,
   SUPERADMIN_USER_ID,
   type SuperadminMfaState,
   type UserProfile,
 } from './store.js';
+import type { StoredPasskey } from './webauthn.js';
 
 const STANDARD_ROLES: Array<{ code: RoleCode; name: string }> = [
   { code: 'staff', name: 'Staf' },
@@ -176,11 +180,52 @@ export class PostgresAccessPersistence {
         userId: s.userId,
         activeRole: s.activeRole as AllRoleCode,
         mfaVerified: s.mfaVerified,
+        mfaVerifiedAtMs: s.mfaVerifiedAt?.getTime(),
+        reauthVerifiedAtMs: s.reauthVerifiedAt?.getTime(),
         createdAtMs: s.createdAt.getTime(),
         lastSeenAtMs: s.lastSeenAt.getTime(),
         expiresAtMs: s.expiresAt.getTime(),
         idleTimeoutMs: isSuperadmin ? 30 * 60 * 1000 : 2 * 60 * 60 * 1000,
         isSeed: false,
+      });
+    }
+
+    this.hydrationStage = 'read_passkeys';
+    const passkeyRows = await this.db.select().from(userPasskeys);
+    store.passkeys.clear();
+    for (const pk of passkeyRows) {
+      store.passkeys.set(pk.id, {
+        id: pk.id,
+        userId: pk.userId,
+        credentialId: pk.credentialId,
+        publicKey: pk.publicKey,
+        counter: pk.counter,
+        transports: pk.transports ?? [],
+        deviceType: (pk.deviceType === 'multiDevice' ? 'multiDevice' : 'singleDevice'),
+        backedUp: pk.backedUp,
+        aaguid: pk.aaguid ?? undefined,
+        name: pk.name,
+        createdAt: pk.createdAt.toISOString(),
+        lastUsedAt: pk.lastUsedAt?.toISOString(),
+      });
+    }
+
+    this.hydrationStage = 'read_mfa_challenges';
+    const challengeRows = await this.db
+      .select()
+      .from(mfaChallenges)
+      .where(and(isNull(mfaChallenges.consumedAt), gt(mfaChallenges.expiresAt, now)));
+    store.mfaChallenges.clear();
+    for (const ch of challengeRows) {
+      store.mfaChallenges.set(ch.challenge, {
+        id: ch.id,
+        userId: ch.userId,
+        sessionTokenHash: ch.sessionTokenHash,
+        purpose: ch.purpose as MfaChallengeRecord['purpose'],
+        challenge: ch.challenge,
+        expiresAtMs: ch.expiresAt.getTime(),
+        consumedAtMs: ch.consumedAt?.getTime(),
+        createdAtMs: ch.createdAt.getTime(),
       });
     }
 
@@ -339,6 +384,8 @@ export class PostgresAccessPersistence {
       userId: session.userId,
       activeRole: session.activeRole,
       mfaVerified: session.mfaVerified,
+      mfaVerifiedAt: session.mfaVerifiedAtMs ? new Date(session.mfaVerifiedAtMs) : null,
+      reauthVerifiedAt: session.reauthVerifiedAtMs ? new Date(session.reauthVerifiedAtMs) : null,
       lastSeenAt: new Date(session.lastSeenAtMs ?? Date.now()),
       expiresAt: new Date(session.expiresAtMs ?? Date.now() + 12 * 60 * 60 * 1000),
     };
@@ -351,6 +398,8 @@ export class PostgresAccessPersistence {
           set: {
             activeRole: snapshot.activeRole,
             mfaVerified: snapshot.mfaVerified,
+            mfaVerifiedAt: snapshot.mfaVerifiedAt,
+            reauthVerifiedAt: snapshot.reauthVerifiedAt,
             lastSeenAt: snapshot.lastSeenAt,
             expiresAt: snapshot.expiresAt,
             revokedAt: null,
@@ -399,6 +448,80 @@ export class PostgresAccessPersistence {
             updatedAt: new Date(),
           },
         });
+    });
+  }
+
+  persistPasskey(passkey: StoredPasskey) {
+    const snapshot = {
+      id: passkey.id,
+      userId: passkey.userId,
+      credentialId: passkey.credentialId,
+      publicKey: passkey.publicKey,
+      counter: passkey.counter,
+      transports: [...passkey.transports],
+      deviceType: passkey.deviceType,
+      backedUp: passkey.backedUp,
+      aaguid: passkey.aaguid ?? null,
+      name: passkey.name,
+      createdAt: new Date(passkey.createdAt),
+      lastUsedAt: passkey.lastUsedAt ? new Date(passkey.lastUsedAt) : null,
+    };
+    this.enqueue(`passkey:${snapshot.id}`, async () => {
+      await this.db
+        .insert(userPasskeys)
+        .values(snapshot)
+        .onConflictDoUpdate({
+          target: userPasskeys.id,
+          set: {
+            counter: snapshot.counter,
+            transports: snapshot.transports,
+            backedUp: snapshot.backedUp,
+            name: snapshot.name,
+            lastUsedAt: snapshot.lastUsedAt,
+          },
+        });
+    });
+  }
+
+  deletePasskey(passkeyId: string) {
+    this.enqueue(`delete-passkey:${passkeyId}`, async () => {
+      await this.db.delete(userPasskeys).where(eq(userPasskeys.id, passkeyId));
+    });
+  }
+
+  deleteUserPasskeys(userId: string) {
+    this.enqueue(`delete-user-passkeys:${userId}`, async () => {
+      await this.db.delete(userPasskeys).where(eq(userPasskeys.userId, userId));
+    });
+  }
+
+  persistChallenge(record: MfaChallengeRecord) {
+    const snapshot = {
+      id: record.id,
+      userId: record.userId,
+      sessionTokenHash: record.sessionTokenHash,
+      purpose: record.purpose,
+      challenge: record.challenge,
+      expiresAt: new Date(record.expiresAtMs),
+      consumedAt: record.consumedAtMs ? new Date(record.consumedAtMs) : null,
+      createdAt: new Date(record.createdAtMs),
+    };
+    this.enqueue(`challenge:${snapshot.id}`, async () => {
+      await this.db
+        .insert(mfaChallenges)
+        .values(snapshot)
+        .onConflictDoUpdate({
+          target: mfaChallenges.id,
+          set: {
+            consumedAt: snapshot.consumedAt,
+          },
+        });
+    });
+  }
+
+  deleteUserChallenges(userId: string) {
+    this.enqueue(`delete-user-challenges:${userId}`, async () => {
+      await this.db.delete(mfaChallenges).where(eq(mfaChallenges.userId, userId));
     });
   }
 

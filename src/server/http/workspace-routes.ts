@@ -10,6 +10,7 @@ import { Hono } from 'hono';
 import { type AppEnv, requireAuth, requirePermission } from '../access/middleware.js';
 import type { AccessStore, ActorContext } from '../access/store.js';
 import type { ApiKeyManager } from '../modules/api-keys.js';
+import { V1_KEY_SCOPES } from './v1-routes.js';
 import type { AttachmentCategory, AttachmentService } from '../modules/attachments.js';
 import type { AccountKind, FinanceService } from '../modules/finance.js';
 import type { InventoryRefundService } from '../modules/inventory-refund.js';
@@ -1788,13 +1789,16 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     return c.json({ ok: true });
   });
 
-  // 12. Integrations / API Keys (Integrasi)
+  // API key management requires a user session (router-level requireAuth) and this permission.
   router.get('/integrasi/keys', requirePermission(store, 'api.keys.manage'), (c) => {
     const keys = [...apiKeyManager.keys.values()].map((k) => ({
       id: k.id,
       client_name: k.clientName,
       prefix: k.prefix,
       scopes: [...k.scopes],
+      access: Object.entries(V1_KEY_SCOPES).find(
+        ([, scopes]) => scopes.length === k.scopes.size && scopes.every((scope) => k.scopes.has(scope)),
+      )?.[0] ?? null,
       expires_at: k.expiresAt,
       revoked_at: k.revokedAt ?? null,
       last_used_at: k.lastUsedAt ?? null,
@@ -1806,20 +1810,29 @@ export function createWorkspaceRoutes(deps: WorkspaceServices) {
     const reqId = c.res.headers.get('X-Request-Id') ?? '';
     const body = (await c.req.json().catch(() => null)) as {
       client_name?: string;
+      access?: string;
       scopes?: string[];
-      expires_in_days?: number;
+      expires_in_days?: number | null;
     } | null;
-    if (!body?.client_name?.trim() || !Array.isArray(body.scopes) || body.scopes.length === 0) {
+    const legacy = body?.access === undefined && body?.scopes !== undefined;
+    const access = body?.access === undefined ? 'read' : body.access;
+    const expiry = body?.expires_in_days;
+    if (
+      typeof body?.client_name !== 'string' || !body.client_name.trim() ||
+      (access !== 'read' && access !== 'read_write') ||
+      (legacy && (!Array.isArray(body.scopes) || !body.scopes.length || body.scopes.some((scope) => typeof scope !== 'string'))) ||
+      (!legacy && expiry != null && ![1, 7, 15, 30].includes(expiry))
+    ) {
       return c.json(
-        { code: 'VALIDATION_ERROR', message: 'Nama klien dan minimal satu scope wajib diisi.', request_id: reqId },
+        { code: 'VALIDATION_ERROR', message: 'Periksa nama klien, akses, dan masa berlaku API key.', request_id: reqId },
         422,
       );
     }
-    const days = Math.max(1, Math.min(365, Number(body.expires_in_days) || 90));
-    const expiresAt = new Date(Date.now() + days * 86_400_000).toISOString();
+    const days = legacy ? Math.max(1, Math.min(365, Number(expiry) || 90)) : expiry;
+    const expiresAt = days == null ? null : new Date(Date.now() + days * 86_400_000).toISOString();
     const { record, rawSecret } = apiKeyManager.issueKey({
       clientName: body.client_name.trim(),
-      scopes: body.scopes,
+      scopes: legacy ? (body.scopes ?? []) : V1_KEY_SCOPES[access],
       expiresAt,
     });
     return c.json(

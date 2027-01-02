@@ -1,24 +1,39 @@
+import {
+  browserSupportsWebAuthn,
+  type PublicKeyCredentialCreationOptionsJSON,
+  type PublicKeyCredentialRequestOptionsJSON,
+  startAuthentication,
+  startRegistration,
+} from '@simplewebauthn/browser';
 import QRCode from 'qrcode';
 import { useEffect, useState } from 'react';
 import { HoneypotField } from '../components/HoneypotField';
 import { PasswordInput } from '../components/PasswordInput';
+import { downloadRecoveryCodesTxt, formatWebAuthnError, type MfaSummary } from '../lib/mfa';
 
 export interface SessionInfo {
   authenticated: boolean;
   profile?: {
     id: string;
     username: string | null;
+    email?: string | null;
     display_name: string;
     requires_display_name?: boolean;
     roles: string[];
     google_linked?: boolean;
     totp_enabled: boolean;
+    passkey_count?: number;
+    mfa_enabled?: boolean;
+    mfa_required?: boolean;
     must_change_password: boolean;
   };
   active_role?: string;
   mfa_verified?: boolean;
   requires_totp_setup?: boolean;
   requires_totp_verify?: boolean;
+  requires_mfa_setup?: boolean;
+  requires_mfa_verify?: boolean;
+  mfa?: MfaSummary;
   requires_password_change?: boolean;
   storage_mode?: 'memory' | 'postgres';
 }
@@ -43,6 +58,33 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
   const [devGoogleEmail, setDevGoogleEmail] = useState('');
   const [devGoogleName, setDevGoogleName] = useState('');
 
+  // Unified MFA setup & verify state
+  const supportsWebAuthn = browserSupportsWebAuthn();
+  const hasPasskey = (session?.mfa?.passkey_count ?? session?.profile?.passkey_count ?? 0) > 0;
+  const hasTotp = Boolean(session?.mfa?.totp_enabled ?? session?.profile?.totp_enabled);
+
+  const [setupMethod, setSetupMethod] = useState<'passkey' | 'totp'>(
+    supportsWebAuthn ? 'passkey' : 'totp',
+  );
+  const [passkeyName, setPasskeyName] = useState('');
+  const [passkeyRecoveryCodes, setPasskeyRecoveryCodes] = useState<string[] | null>(null);
+
+  const [verifyMethod, setVerifyMethod] = useState<'passkey' | 'totp' | 'recovery'>(() => {
+    if (supportsWebAuthn && hasPasskey) return 'passkey';
+    if (hasTotp) return 'totp';
+    return 'recovery';
+  });
+
+  useEffect(() => {
+    if (supportsWebAuthn && hasPasskey) {
+      setVerifyMethod('passkey');
+    } else if (hasTotp) {
+      setVerifyMethod('totp');
+    } else {
+      setVerifyMethod('recovery');
+    }
+  }, [supportsWebAuthn, hasPasskey, hasTotp]);
+
   // TOTP setup state
   const [totpSetup, setTotpSetup] = useState<{
     secret: string;
@@ -51,6 +93,7 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
   } | null>(null);
   const [totpQrDataUrl, setTotpQrDataUrl] = useState<string | null>(null);
   const [totpCode, setTotpCode] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
 
   useEffect(() => {
     if (!totpSetup?.otpauth_uri) {
@@ -224,30 +267,125 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
     }
   }
 
-  function handleDownloadRecoveryCodes() {
-    if (!totpSetup?.recovery_codes.length) return;
+  function handleDownloadRecoveryCodes(codes?: string[]) {
+    const list = codes ?? totpSetup?.recovery_codes ?? [];
+    if (!list.length) return;
     const accountLabel = session?.profile?.username ?? session?.profile?.display_name ?? '';
-    const lines = [
-      'Anggaran Sekolah KODEIN - MFA Recovery Codes',
-      ...(accountLabel ? [`Akun: ${accountLabel}`] : []),
-      `Tanggal: ${new Date().toISOString()}`,
-      '',
-      'Simpan kode berikut di tempat aman. Setiap kode hanya dapat digunakan satu kali:',
-      '',
-      ...totpSetup.recovery_codes,
-      '',
-    ];
-    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const safeLabel = (accountLabel || 'user').replace(/[^a-zA-Z0-9@._-]/g, '_');
-    const siteName = 'ebudgeting-kodein';
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `recovery-codes-${safeLabel}-${siteName}.txt`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    downloadRecoveryCodesTxt(list, accountLabel);
+  }
+
+  async function handleEnrollPasskey(e: React.FormEvent) {
+    e.preventDefault();
+    if (!supportsWebAuthn) {
+      setError('Perangkat atau browser ini tidak mendukung passkey.');
+      return;
+    }
+    setError('');
+    setLoading(true);
+    try {
+      const optRes = await fetch('/api/app/auth/mfa/passkeys/register/options', {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const optData = await optRes.json().catch(() => ({}));
+      if (!optRes.ok) {
+        setError(optData.message ?? 'Gagal memulai pendaftaran passkey.');
+        return;
+      }
+      const attestation = await startRegistration({
+        optionsJSON: optData.options as PublicKeyCredentialCreationOptionsJSON,
+      });
+      const verRes = await fetch('/api/app/auth/mfa/passkeys/register/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          response: attestation,
+          name: passkeyName.trim() || undefined,
+        }),
+      });
+      const verData = await verRes.json().catch(() => ({}));
+      if (!verRes.ok) {
+        setError(verData.message ?? 'Gagal mendaftarkan passkey.');
+        return;
+      }
+      setPasskeyName('');
+      if (Array.isArray(verData.recovery_codes) && verData.recovery_codes.length > 0) {
+        setPasskeyRecoveryCodes(verData.recovery_codes);
+        return;
+      }
+      await onAuthenticated();
+    } catch (err) {
+      setError(formatWebAuthnError(err, 'Gagal mendaftarkan passkey.'));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleVerifyPasskey() {
+    if (!supportsWebAuthn) {
+      setError('Perangkat atau browser ini tidak mendukung passkey.');
+      return;
+    }
+    setError('');
+    setLoading(true);
+    try {
+      const optRes = await fetch('/api/app/auth/mfa/passkeys/authenticate/options', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ purpose: 'passkey_auth' }),
+      });
+      const optData = await optRes.json().catch(() => ({}));
+      if (!optRes.ok) {
+        setError(optData.message ?? 'Gagal memulai verifikasi passkey.');
+        return;
+      }
+      const assertion = await startAuthentication({
+        optionsJSON: optData.options as PublicKeyCredentialRequestOptionsJSON,
+      });
+      const verRes = await fetch('/api/app/auth/mfa/passkeys/authenticate/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ response: assertion, purpose: 'passkey_auth' }),
+      });
+      const verData = await verRes.json().catch(() => ({}));
+      if (!verRes.ok) {
+        setError(verData.message ?? 'Verifikasi passkey gagal.');
+        return;
+      }
+      await onAuthenticated();
+    } catch (err) {
+      setError(formatWebAuthnError(err, 'Verifikasi passkey gagal.'));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleVerifyRecoveryCode(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      const res = await fetch('/api/app/auth/mfa/recovery-codes/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ code: recoveryCode }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.message ?? 'Kode pemulihan tidak valid.');
+        return;
+      }
+      setRecoveryCode('');
+      await onAuthenticated();
+    } catch {
+      setError('Gagal terhubung ke server.');
+    } finally {
+      setLoading(false);
+    }
   }
 
   async function handleConfirmTotp(e: React.FormEvent) {
@@ -341,10 +479,14 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
     await onAuthenticated();
   }
 
-  const needsTotpSetup = Boolean(session?.authenticated && session.requires_totp_setup);
-  const needsTotpVerify = Boolean(session?.authenticated && session.requires_totp_verify);
+  const needsMfaSetup = Boolean(
+    session?.authenticated && (session.requires_mfa_setup ?? session.requires_totp_setup),
+  );
+  const needsMfaVerify = Boolean(
+    session?.authenticated && (session.requires_mfa_verify ?? session.requires_totp_verify),
+  );
   const needsPasswordChange = Boolean(
-    session?.authenticated && !needsTotpSetup && !needsTotpVerify && session.requires_password_change,
+    session?.authenticated && !needsMfaSetup && !needsMfaVerify && session.requires_password_change,
   );
 
   return (
@@ -356,19 +498,19 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
             Anggaran Sekolah KODEIN
           </div>
           <h1 className="text-xl font-bold text-[#172D36]">
-            {needsTotpSetup
+            {needsMfaSetup
               ? 'Aktivasi MFA Akun Istimewa'
-              : needsTotpVerify
-                ? 'Verifikasi Kode TOTP'
+              : needsMfaVerify
+                ? 'Verifikasi Keamanan (MFA)'
                 : needsPasswordChange
                   ? 'Ganti Password Sementara'
                   : 'Masuk ke Sistem'}
           </h1>
           <p className="text-sm text-[#52656D]">
-            {needsTotpSetup
-              ? 'MFA (TOTP) wajib diaktifkan saat pertama kali masuk untuk peran istimewa (Finance, Kepsek, Yayasan, Admin, Superadmin).'
-              : needsTotpVerify
-                ? 'Masukkan 6 digit kode dari aplikasi authenticator atau recovery code.'
+            {needsMfaSetup
+              ? 'Aktifkan Passkey (direkomendasikan) atau Authenticator (TOTP) untuk melindungi akun istimewa Anda.'
+              : needsMfaVerify
+                ? 'Selesaikan verifikasi menggunakan Passkey, kode Authenticator (TOTP), atau kode pemulihan.'
                 : needsPasswordChange
                   ? 'Buat password baru minimal 8 karakter sebelum melanjutkan.'
                   : 'Masuk dengan username & password atau gunakan Google SSO.'}
@@ -495,68 +637,266 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
           </div>
         )}
 
-        {needsTotpSetup && (
+        {needsMfaSetup && (
           <div className="space-y-4">
-            {!totpSetup ? (
-              <button
-                type="button"
-                onClick={handleStartTotpSetup}
-                disabled={loading}
-                className="w-full rounded-lg bg-[#00645C] text-white font-medium py-2.5 text-sm hover:bg-[#004F48]"
-              >
-                {loading ? 'Menyiapkan...' : 'Mulai Setup Authenticator (TOTP)'}
-              </button>
-            ) : (
-              <form onSubmit={handleConfirmTotp} className="space-y-4">
-                <div className="rounded-lg bg-[#F4F7F8] p-3 space-y-3 text-xs">
-                  <div className="space-y-2">
-                    <div className="font-semibold text-[#172D36]">
-                      1. Pindai QR Code dengan Authenticator:
-                    </div>
-                    {totpQrDataUrl ? (
-                      <div className="flex justify-center bg-white p-3 rounded-lg border border-[#D8E2E7]">
-                        <img
-                          src={totpQrDataUrl}
-                          alt="QR Code Setup MFA TOTP"
-                          width={200}
-                          height={200}
-                          className="w-48 h-48"
-                        />
-                      </div>
-                    ) : (
-                      <div className="text-center py-4 text-[#52656D]">Membuat QR Code...</div>
-                    )}
-                    <div className="text-[11px] text-[#52656D]">
-                      Atau masukkan Secret Key (Base32) secara manual:
-                    </div>
-                    <code className="block break-all bg-white p-2 rounded border border-[#D8E2E7] font-mono">
-                      {totpSetup.secret}
-                    </code>
-                  </div>
-                  <div className="font-semibold text-[#172D36] pt-1">
-                    2. Simpan 8 Recovery Codes (sekali tampil):
+            {passkeyRecoveryCodes ? (
+              <div className="space-y-4">
+                <div className="rounded-lg bg-amber-50 border border-amber-200 p-3.5 space-y-2.5 text-xs">
+                  <div className="font-semibold text-amber-950">
+                    Passkey aktif! Simpan 8 Kode Pemulihan (hanya ditampilkan sekali):
                   </div>
                   <div className="grid grid-cols-2 gap-1.5 font-mono">
-                    {totpSetup.recovery_codes.map((c) => (
-                      <span key={c} className="bg-white px-2 py-1 rounded border border-[#D8E2E7]">
+                    {passkeyRecoveryCodes.map((c) => (
+                      <span key={c} className="bg-white px-2 py-1 rounded border border-amber-200">
                         {c}
                       </span>
                     ))}
                   </div>
                   <button
                     type="button"
-                    onClick={handleDownloadRecoveryCodes}
-                    className="w-full rounded-lg border border-[#C6D5DC] bg-white py-1.5 text-xs font-medium text-[#172D36] hover:bg-[#EAF0F2]"
+                    onClick={() => handleDownloadRecoveryCodes(passkeyRecoveryCodes)}
+                    className="w-full rounded-lg border border-amber-300 bg-white py-1.5 text-xs font-medium text-amber-950 hover:bg-amber-100"
                   >
                     Unduh Recovery Codes (.txt)
                   </button>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPasskeyRecoveryCodes(null);
+                    void onAuthenticated();
+                  }}
+                  className="w-full rounded-lg bg-[#00645C] text-white font-medium py-2.5 text-sm hover:bg-[#004F48]"
+                >
+                  Saya Sudah Menyimpan, Lanjutkan
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#F4F7F8] p-1 text-xs font-medium">
+                  <button
+                    type="button"
+                    disabled={!supportsWebAuthn}
+                    onClick={() => {
+                      setError('');
+                      setSetupMethod('passkey');
+                    }}
+                    className={`rounded-lg py-2 transition-colors disabled:opacity-50 ${
+                      setupMethod === 'passkey'
+                        ? 'bg-white text-[#00645C] shadow-xs'
+                        : 'text-[#52656D] hover:text-[#172D36]'
+                    }`}
+                  >
+                    Passkey (Utama)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError('');
+                      setSetupMethod('totp');
+                    }}
+                    className={`rounded-lg py-2 transition-colors ${
+                      setupMethod === 'totp'
+                        ? 'bg-white text-[#00645C] shadow-xs'
+                        : 'text-[#52656D] hover:text-[#172D36]'
+                    }`}
+                  >
+                    Authenticator (TOTP)
+                  </button>
+                </div>
+
+                {setupMethod === 'passkey' ? (
+                  <form onSubmit={handleEnrollPasskey} className="space-y-3">
+                    <div>
+                      <label
+                        htmlFor="setup-passkey-name"
+                        className="block text-sm font-medium text-[#172D36] mb-1"
+                      >
+                        Nama Perangkat (opsional)
+                      </label>
+                      <input
+                        id="setup-passkey-name"
+                        type="text"
+                        maxLength={80}
+                        value={passkeyName}
+                        onChange={(e) => setPasskeyName(e.target.value)}
+                        placeholder="mis. Laptop Kerja / HP Utama"
+                        className="w-full rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={loading || !supportsWebAuthn}
+                      className="w-full rounded-lg bg-[#00645C] text-white font-medium py-2.5 text-sm hover:bg-[#004F48] disabled:opacity-60"
+                    >
+                      {loading ? 'Menunggu Passkey...' : 'Daftarkan Passkey & Aktifkan MFA'}
+                    </button>
+                  </form>
+                ) : !totpSetup ? (
+                  <button
+                    type="button"
+                    onClick={handleStartTotpSetup}
+                    disabled={loading}
+                    className="w-full rounded-lg bg-[#00645C] text-white font-medium py-2.5 text-sm hover:bg-[#004F48]"
+                  >
+                    {loading ? 'Menyiapkan...' : 'Mulai Setup Authenticator (TOTP)'}
+                  </button>
+                ) : (
+                  <form onSubmit={handleConfirmTotp} className="space-y-4">
+                    <div className="rounded-lg bg-[#F4F7F8] p-3 space-y-3 text-xs">
+                      <div className="space-y-2">
+                        <div className="font-semibold text-[#172D36]">
+                          1. Pindai QR Code dengan Authenticator:
+                        </div>
+                        {totpQrDataUrl ? (
+                          <div className="flex justify-center bg-white p-3 rounded-lg border border-[#D8E2E7]">
+                            <img
+                              src={totpQrDataUrl}
+                              alt="QR Code Setup MFA TOTP"
+                              width={200}
+                              height={200}
+                              className="w-48 h-48"
+                            />
+                          </div>
+                        ) : (
+                          <div className="text-center py-4 text-[#52656D]">Membuat QR Code...</div>
+                        )}
+                        <div className="text-[11px] text-[#52656D]">
+                          Atau masukkan Secret Key (Base32) secara manual:
+                        </div>
+                        <code className="block break-all bg-white p-2 rounded border border-[#D8E2E7] font-mono">
+                          {totpSetup.secret}
+                        </code>
+                      </div>
+                      <div className="font-semibold text-[#172D36] pt-1">
+                        2. Simpan 8 Recovery Codes (sekali tampil):
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 font-mono">
+                        {totpSetup.recovery_codes.map((c) => (
+                          <span key={c} className="bg-white px-2 py-1 rounded border border-[#D8E2E7]">
+                            {c}
+                          </span>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadRecoveryCodes()}
+                        className="w-full rounded-lg border border-[#C6D5DC] bg-white py-1.5 text-xs font-medium text-[#172D36] hover:bg-[#EAF0F2]"
+                      >
+                        Unduh Recovery Codes (.txt)
+                      </button>
+                    </div>
+                    <div>
+                      <label htmlFor="totp-confirm" className="block text-sm font-medium text-[#172D36] mb-1">
+                        Kode 6 Digit dari Authenticator
+                      </label>
+                      <input
+                        id="totp-confirm"
+                        type="text"
+                        inputMode="numeric"
+                        required
+                        value={totpCode}
+                        onChange={(e) => setTotpCode(e.target.value)}
+                        placeholder="123456"
+                        className="w-full rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm font-mono tracking-widest"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-full rounded-lg bg-[#00645C] text-white font-medium py-2.5 text-sm"
+                    >
+                      {loading ? 'Memverifikasi...' : 'Aktifkan MFA & Lanjutkan'}
+                    </button>
+                  </form>
+                )}
+              </>
+            )}
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="w-full text-xs text-[#52656D] hover:underline"
+            >
+              Keluar
+            </button>
+          </div>
+        )}
+
+        {needsMfaVerify && (
+          <div className="space-y-4">
+            <div className="flex gap-1.5 rounded-xl bg-[#F4F7F8] p-1 text-xs font-medium">
+              {hasPasskey && supportsWebAuthn && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError('');
+                    setVerifyMethod('passkey');
+                  }}
+                  className={`flex-1 rounded-lg py-2 transition-colors ${
+                    verifyMethod === 'passkey'
+                      ? 'bg-white text-[#00645C] shadow-xs'
+                      : 'text-[#52656D] hover:text-[#172D36]'
+                  }`}
+                >
+                  Passkey
+                </button>
+              )}
+              {hasTotp && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError('');
+                    setVerifyMethod('totp');
+                  }}
+                  className={`flex-1 rounded-lg py-2 transition-colors ${
+                    verifyMethod === 'totp'
+                      ? 'bg-white text-[#00645C] shadow-xs'
+                      : 'text-[#52656D] hover:text-[#172D36]'
+                  }`}
+                >
+                  Authenticator
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setVerifyMethod('recovery');
+                }}
+                className={`flex-1 rounded-lg py-2 transition-colors ${
+                  verifyMethod === 'recovery'
+                    ? 'bg-white text-[#00645C] shadow-xs'
+                    : 'text-[#52656D] hover:text-[#172D36]'
+                }`}
+              >
+                Kode Pemulihan
+              </button>
+            </div>
+
+            {verifyMethod === 'passkey' && hasPasskey && supportsWebAuthn && (
+              <div className="space-y-3">
+                <p className="text-xs text-[#52656D]">
+                  Gunakan sidik jari, wajah, atau kunci keamanan perangkat Anda untuk melanjutkan.
+                </p>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void handleVerifyPasskey()}
+                  className="w-full rounded-lg bg-[#00645C] text-white font-medium py-2.5 text-sm hover:bg-[#004F48] disabled:opacity-60"
+                >
+                  {loading ? 'Menunggu Passkey...' : 'Verifikasi dengan Passkey'}
+                </button>
+              </div>
+            )}
+
+            {verifyMethod === 'totp' && hasTotp && (
+              <form onSubmit={handleVerifyTotp} className="space-y-4">
                 <div>
-                  <label htmlFor="totp-confirm" className="block text-sm font-medium text-[#172D36] mb-1">
-                    Kode 6 Digit dari Authenticator
+                  <label htmlFor="totp-verify" className="block text-sm font-medium text-[#172D36] mb-1">
+                    Kode Authenticator (6 digit)
                   </label>
                   <input
-                    id="totp-confirm"
+                    id="totp-verify"
                     type="text"
                     inputMode="numeric"
                     required
@@ -571,10 +911,40 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
                   disabled={loading}
                   className="w-full rounded-lg bg-[#00645C] text-white font-medium py-2.5 text-sm"
                 >
-                  {loading ? 'Memverifikasi...' : 'Aktifkan MFA & Lanjutkan'}
+                  {loading ? 'Memverifikasi...' : 'Verifikasi TOTP'}
                 </button>
               </form>
             )}
+
+            {verifyMethod === 'recovery' && (
+              <form onSubmit={handleVerifyRecoveryCode} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="recovery-verify"
+                    className="block text-sm font-medium text-[#172D36] mb-1"
+                  >
+                    Kode Pemulihan (Recovery Code)
+                  </label>
+                  <input
+                    id="recovery-verify"
+                    type="text"
+                    required
+                    value={recoveryCode}
+                    onChange={(e) => setRecoveryCode(e.target.value)}
+                    placeholder="XXXXX-XXXXX"
+                    className="w-full rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full rounded-lg bg-[#00645C] text-white font-medium py-2.5 text-sm"
+                >
+                  {loading ? 'Memverifikasi...' : 'Gunakan Kode Pemulihan'}
+                </button>
+              </form>
+            )}
+
             <button
               type="button"
               onClick={handleLogout}
@@ -583,39 +953,6 @@ export function LoginPage({ session, onAuthenticated }: LoginPageProps) {
               Keluar
             </button>
           </div>
-        )}
-
-        {needsTotpVerify && (
-          <form onSubmit={handleVerifyTotp} className="space-y-4">
-            <div>
-              <label htmlFor="totp-verify" className="block text-sm font-medium text-[#172D36] mb-1">
-                Kode TOTP / Recovery Code
-              </label>
-              <input
-                id="totp-verify"
-                type="text"
-                required
-                value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value)}
-                placeholder="123456 atau XXXXX-XXXXX"
-                className="w-full rounded-lg border border-[#C6D5DC] px-3 py-2 text-sm font-mono"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full rounded-lg bg-[#00645C] text-white font-medium py-2.5 text-sm"
-            >
-              {loading ? 'Memverifikasi...' : 'Verifikasi'}
-            </button>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="w-full text-xs text-[#52656D] hover:underline"
-            >
-              Keluar
-            </button>
-          </form>
         )}
 
         {needsPasswordChange && (

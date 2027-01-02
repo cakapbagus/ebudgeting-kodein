@@ -6,6 +6,12 @@ import {
   validateRoleSelection,
 } from '@shared/permissions';
 import { useCallback, useEffect, useState } from 'react';
+import { MfaStepUpModal } from '../components/MfaStepUpModal';
+import {
+  type FreshAuthRequirement,
+  type MfaSummary,
+  parseFreshAuthRequirement,
+} from '../lib/mfa';
 import { ROLE_LABELS } from '../role-labels';
 
 interface ManagedUser {
@@ -16,8 +22,16 @@ interface ManagedUser {
   roles: RoleCode[];
   google_linked?: boolean;
   totp_enabled: boolean;
+  passkey_count?: number;
+  mfa_enabled?: boolean;
+  mfa_required?: boolean;
   must_change_password: boolean;
   active_sessions: number;
+}
+
+interface UsersPageProps {
+  isSuperadmin?: boolean;
+  actorMfa?: MfaSummary | null;
 }
 
 function RoleChoices({ user, defaultRoles }: { user: ManagedUser; defaultRoles: RoleCode[] }) {
@@ -73,11 +87,18 @@ function RoleChoices({ user, defaultRoles }: { user: ManagedUser; defaultRoles: 
   );
 }
 
-export function UsersPage() {
+export function UsersPage({ isSuperadmin = false, actorMfa = null }: UsersPageProps = {}) {
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [infoMessage, setInfoMessage] = useState('');
   const [editingUserId, setEditingUserId] = useState<string>();
+  const [resetMfaUserId, setResetMfaUserId] = useState<string | null>(null);
+  const [resetMfaReason, setResetMfaReason] = useState('');
+  const [stepUpReq, setStepUpReq] = useState<FreshAuthRequirement | null>(null);
+  const [pendingReset, setPendingReset] = useState<{ user: ManagedUser; reason: string } | null>(
+    null,
+  );
   const [savingUser, setSavingUser] = useState(false);
   const [tempPasswordBanner, setTempPasswordBanner] = useState<{
     label: string;
@@ -201,6 +222,41 @@ export function UsersPage() {
     await loadUsers();
   }
 
+  async function executeResetMfa(user: ManagedUser, reason: string) {
+    setSavingUser(true);
+    setError('');
+    setInfoMessage('');
+    try {
+      const res = await fetch(`/api/app/pengguna/${user.id}/reset-mfa`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ reason: reason.trim() || undefined }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const req = parseFreshAuthRequirement(data);
+        if (req) {
+          setPendingReset({ user, reason });
+          setStepUpReq(req);
+          return;
+        }
+        setError(data.message ?? 'Gagal mereset MFA pengguna.');
+        return;
+      }
+      setResetMfaUserId(null);
+      setResetMfaReason('');
+      setInfoMessage(
+        `MFA untuk ${user.display_name} berhasil direset (${data.removed_passkeys ?? 0} passkey dihapus, ${data.revoked_sessions ?? 0} sesi dicabut).`,
+      );
+      await loadUsers();
+    } catch {
+      setError('Gagal terhubung ke server.');
+    } finally {
+      setSavingUser(false);
+    }
+  }
+
   async function saveUserAction(path: string, method: 'POST' | 'PATCH', roles?: RoleCode[]) {
     setSavingUser(true);
     setError('');
@@ -321,6 +377,12 @@ export function UsersPage() {
         </div>
       )}
 
+      {infoMessage && (
+        <div role="status" className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-sm text-emerald-800">
+          {infoMessage}
+        </div>
+      )}
+
       {tempPasswordBanner && (
         <div className="rounded-xl bg-amber-50 border border-amber-300 p-4 space-y-1">
           <div className="text-sm font-medium text-amber-900">{tempPasswordBanner.label}</div>
@@ -427,6 +489,7 @@ export function UsersPage() {
                 <th className="px-4 py-3">Pengguna</th>
                 <th className="px-4 py-3">Peran</th>
                 <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">MFA</th>
                 <th className="px-4 py-3">Sesi</th>
                 <th className="px-4 py-3">Aksi</th>
               </tr>
@@ -463,6 +526,25 @@ export function UsersPage() {
                       {u.status}
                     </span>
                   </td>
+                  <td className="px-4 py-3">
+                    <div className="flex flex-wrap gap-1">
+                      {(u.passkey_count ?? 0) > 0 && (
+                        <span className="text-xs px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">
+                          Passkey ({u.passkey_count})
+                        </span>
+                      )}
+                      {u.totp_enabled && (
+                        <span className="text-xs px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">
+                          TOTP
+                        </span>
+                      )}
+                      {!(u.mfa_enabled ?? (u.totp_enabled || (u.passkey_count ?? 0) > 0)) && (
+                        <span className="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600">
+                          Nonaktif
+                        </span>
+                      )}
+                    </div>
+                  </td>
                   <td className="px-4 py-3 text-xs text-[#52656D]">{u.active_sessions} aktif</td>
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap gap-1.5">
@@ -490,6 +572,20 @@ export function UsersPage() {
                           Edit Peran
                         </button>
                       )}
+                      {isSuperadmin &&
+                        (u.mfa_enabled ?? (u.totp_enabled || (u.passkey_count ?? 0) > 0)) && (
+                          <button
+                            type="button"
+                            disabled={savingUser}
+                            onClick={() => {
+                              setResetMfaUserId(u.id);
+                              setResetMfaReason('');
+                            }}
+                            className="text-xs px-2.5 py-1 rounded border border-amber-300 text-amber-900 hover:bg-amber-50 disabled:opacity-50"
+                          >
+                            Reset MFA
+                          </button>
+                        )}
                       <button
                         type="button"
                         onClick={() => void handleRevokeSessions(u)}
@@ -498,6 +594,49 @@ export function UsersPage() {
                         Cabut Sesi
                       </button>
                     </div>
+                    {resetMfaUserId === u.id && (
+                      <form
+                        className="mt-3 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void executeResetMfa(u, resetMfaReason);
+                        }}
+                      >
+                        <div className="font-medium text-amber-950">
+                          Reset semua Passkey, TOTP, recovery codes, dan sesi aktif untuk{' '}
+                          {u.display_name}?
+                        </div>
+                        <input
+                          type="text"
+                          maxLength={300}
+                          value={resetMfaReason}
+                          onChange={(e) => setResetMfaReason(e.target.value)}
+                          placeholder="Alasan reset MFA (opsional)"
+                          aria-label="Alasan reset MFA"
+                          className="w-full rounded border border-amber-300 bg-white px-2.5 py-1.5 text-xs"
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="submit"
+                            disabled={savingUser}
+                            className="rounded bg-amber-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-800 disabled:opacity-50"
+                          >
+                            Konfirmasi Reset MFA
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingUser}
+                            onClick={() => {
+                              setResetMfaUserId(null);
+                              setResetMfaReason('');
+                            }}
+                            className="rounded border border-amber-300 bg-white px-2.5 py-1 text-xs text-amber-950"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      </form>
+                    )}
                     {editingUserId === u.id && (
                       <form className="mt-3 space-y-2" onSubmit={(e) => submitRoles(e, u, false)}>
                         <RoleChoices user={u} defaultRoles={u.roles} />
@@ -527,6 +666,27 @@ export function UsersPage() {
           </table>
         )}
       </div>
+
+      {stepUpReq && (
+        <MfaStepUpModal
+          requirement={stepUpReq}
+          mfa={actorMfa}
+          hasPassword={true}
+          googleLinked={false}
+          onClose={() => {
+            setStepUpReq(null);
+            setPendingReset(null);
+          }}
+          onVerified={async () => {
+            const target = pendingReset;
+            setStepUpReq(null);
+            setPendingReset(null);
+            if (target) {
+              await executeResetMfa(target.user, target.reason);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -6,7 +6,7 @@ export interface ApiKeyRecord {
   prefix: string;
   secretHash: string;
   scopes: Set<string>;
-  expiresAt: string;
+  expiresAt: string | null;
   revokedAt?: string;
   lastUsedAt?: string;
 }
@@ -20,7 +20,7 @@ export class ApiKeyManager {
   private hashLookup = new Map<string, string>();
   private rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
-  issueKey(input: { clientName: string; scopes: string[]; expiresAt: string }) {
+  issueKey(input: { clientName: string; scopes: string[]; expiresAt: string | null }) {
     const rawSecret = `kdn_live_${crypto.randomUUID().replaceAll('-', '')}`;
     const secretHash = sha256(rawSecret);
     const record: ApiKeyRecord = {
@@ -50,7 +50,7 @@ export class ApiKeyManager {
     const record = this.keys.get(id);
     if (!record) return null;
     if (record.revokedAt) return null;
-    if (now.getTime() > new Date(record.expiresAt).getTime()) return null;
+    if (record.expiresAt !== null && now.getTime() >= Date.parse(record.expiresAt)) return null;
     record.lastUsedAt = now.toISOString();
     return record;
   }

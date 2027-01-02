@@ -82,9 +82,37 @@ export const sessions = appSchema.table('sessions', {
   userId: text('user_id').notNull(),
   activeRole: text('active_role').notNull(),
   mfaVerified: boolean('mfa_verified').notNull().default(false),
+  mfaVerifiedAt: timestamp('mfa_verified_at', { withTimezone: true }),
+  reauthVerifiedAt: timestamp('reauth_verified_at', { withTimezone: true }),
   lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).defaultNow().notNull(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const userPasskeys = appSchema.table('user_passkeys', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  userId: text('user_id').notNull(),
+  credentialId: text('credential_id').notNull().unique(),
+  publicKey: text('public_key').notNull(),
+  counter: integer('counter').notNull().default(0),
+  transports: jsonb('transports').$type<string[]>().notNull().default([]),
+  deviceType: text('device_type').notNull().default('singleDevice'),
+  backedUp: boolean('backed_up').notNull().default(false),
+  aaguid: text('aaguid'),
+  name: text('name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+});
+
+export const mfaChallenges = appSchema.table('mfa_challenges', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  userId: text('user_id').notNull(),
+  sessionTokenHash: text('session_token_hash').notNull(),
+  purpose: text('purpose').notNull(),
+  challenge: text('challenge').notNull().unique(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  consumedAt: timestamp('consumed_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 

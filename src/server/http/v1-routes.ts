@@ -25,6 +25,18 @@ const CRUD_RESOURCES = [
 const READ_ONLY_RESOURCES = ['anggaran', 'saldo', 'jurnal', 'stok'] as const;
 const TX_RESOURCES = new Set<string>(['pengajuan', 'refund', 'tambahan-anggaran']);
 
+const READ_SCOPES = [...CRUD_RESOURCES, ...READ_ONLY_RESOURCES].map((resource) => `${resource}:read`);
+
+export const V1_KEY_SCOPES = {
+  read: READ_SCOPES,
+  read_write: [
+    ...READ_SCOPES,
+    ...CRUD_RESOURCES.flatMap((resource) =>
+      ['create', 'update', 'delete'].map((action) => `${resource}:${action}`),
+    ),
+  ],
+};
+
 type V1Env = { Variables: { apiKey: ApiKeyRecord } };
 
 interface StoredDoc {
