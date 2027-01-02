@@ -30,6 +30,7 @@ describe('P2 Pengajuan, Approval, Revisi, D3/D4/D15/D18', () => {
     const draft = svc.createDraft(staff, {
       kind: 'funding',
       title: 'Kegiatan Pramuka',
+      attachmentIds: ['att-invoice-1'],
       lines: [{ description: 'Sewa tenda', requestedQty: 1, unitPriceRp: 1_000_000n }],
     });
     const sent1 = svc.submit(staff, draft.id);
@@ -151,6 +152,7 @@ describe('P2 Pengajuan, Approval, Revisi, D3/D4/D15/D18', () => {
       kind: 'funding',
       title: 'Konsumsi hari 1',
       activityId: 'act-lomba',
+      attachmentIds: ['att-inv-1'],
       lines: [{ description: 'Snack', requestedQty: 1, unitPriceRp: 600_000n, vendorId: 'v-1' }],
     });
     svc.submit(staff, r1.id, { now: new Date('2027-01-10T00:00:00.000Z') });
@@ -159,6 +161,7 @@ describe('P2 Pengajuan, Approval, Revisi, D3/D4/D15/D18', () => {
       kind: 'funding',
       title: 'Konsumsi hari 2',
       activityId: 'act-lomba',
+      attachmentIds: ['att-inv-2'],
       lines: [{ description: 'Snack', requestedQty: 1, unitPriceRp: 600_000n, vendorId: 'v-1' }],
     });
     const res2 = svc.submit(staff, r2.id, { now: new Date('2027-01-12T00:00:00.000Z') });
@@ -169,5 +172,31 @@ describe('P2 Pengajuan, Approval, Revisi, D3/D4/D15/D18', () => {
       validateAttachmentMeta({ mime: 'application/pdf', sizeBytes: 11 * 1024 * 1024 }).valid,
     ).toBe(false);
     expect(validateAttachmentMeta({ mime: 'application/zip', sizeBytes: 1024 }).valid).toBe(false);
+  });
+
+  it('F03: Reimbursement dan pembayaran langsung wajib memiliki lampiran pendukung saat dikirim', () => {
+    const access = new AccessStore();
+    access.seedDefaultUsers();
+    const svc = new RequestService();
+    const staff = access.resolveActor('tok-staff').actor!;
+
+    const fundingNoAtt = svc.createDraft(staff, {
+      kind: 'funding',
+      title: 'Tagihan Internet',
+      lines: [{ description: 'ISP', requestedQty: 1, unitPriceRp: 350_000n }],
+    });
+    expect(fundingNoAtt.status).toBe('draft');
+    expect(svc.submit(staff, fundingNoAtt.id).error).toContain('Lampiran pendukung');
+
+    const reimbNoAtt = svc.createDraft(staff, {
+      kind: 'reimbursement',
+      title: 'Klaim Transport',
+      lines: [{ description: 'BBM', requestedQty: 1, unitPriceRp: 100_000n }],
+    });
+    expect(reimbNoAtt.status).toBe('draft');
+    expect(svc.submit(staff, reimbNoAtt.id).error).toContain('Lampiran pendukung');
+
+    svc.updateDraft(staff, reimbNoAtt.id, { attachmentIds: ['att-struk-1'] });
+    expect(svc.submit(staff, reimbNoAtt.id).request?.status).toBe('review');
   });
 });

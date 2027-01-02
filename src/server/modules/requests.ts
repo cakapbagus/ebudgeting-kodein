@@ -560,6 +560,17 @@ export class RequestService {
     if (req.kind === 'budget_increase' && (!req.reason || req.reason.trim().length === 0)) {
       return { error: 'Alasan wajib diisi untuk penambahan anggaran.' };
     }
+    if (
+      (req.kind === 'reimbursement' || req.kind === 'funding') &&
+      (!req.attachmentIds || req.attachmentIds.length === 0)
+    ) {
+      return {
+        error:
+          req.kind === 'reimbursement'
+            ? 'Lampiran pendukung (struk/nota) wajib diunggah untuk reimbursement (F03).'
+            : 'Lampiran pendukung (invoice/tagihan) wajib diunggah untuk pembayaran langsung / jasa (F03).',
+      };
+    }
 
     const now = opts?.now ?? new Date();
     if (req.kind === 'reimbursement' && req.reimburseDueOn) {

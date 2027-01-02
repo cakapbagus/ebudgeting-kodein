@@ -131,6 +131,7 @@ describe('P8 & P9 Uji Terpadu Lintas Modul & Auto-Approve Bertahap (F07/D5)', ()
       title: 'Langganan Internet Bulanan',
       templateId: 'tpl-internet',
       templateApproved: true,
+      attachmentIds: ['att-isp-1'],
       lines: [{ description: 'ISP', requestedQty: 1, unitPriceRp: 500_000n }],
     });
     const okRes = svc.submit(staff, okDraft.id, { autoApproveEnabled: true }).request!;
@@ -144,6 +145,7 @@ describe('P8 & P9 Uji Terpadu Lintas Modul & Auto-Approve Bertahap (F07/D5)', ()
       templateId: 'tpl-fin-personal',
       templateApproved: true,
       isPersonalFinance: true,
+      attachmentIds: ['att-reimb-1'],
       lines: [{ description: 'Transport', requestedQty: 1, unitPriceRp: 200_000n }],
     });
     const finRes = svc.submit(finance, finPersonal.id, { autoApproveEnabled: true }).request!;

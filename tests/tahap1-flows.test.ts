@@ -206,6 +206,7 @@ describe('Tahap 1: Penyelarasan Alur Web App sesuai PRD v1.7', () => {
         kind: 'reimbursement',
         title: 'Reimburse terlambat',
         activity_end_ymd: '2020-01-01',
+        attachment_ids: ['att-late-1'],
         submit_now: true,
         lines: [{ description: 'Transport', requested_qty: 1, unit_price_rp: 50_000 }],
       }),
@@ -234,6 +235,7 @@ describe('Tahap 1: Penyelarasan Alur Web App sesuai PRD v1.7', () => {
       body: JSON.stringify({
         kind: 'funding',
         title: 'Dana Rapat',
+        attachment_ids: ['att-rapat-1'],
         submit_now: true,
         lines: [{ description: 'Konsumsi', requested_qty: 1, unit_price_rp: 300_000 }],
       }),

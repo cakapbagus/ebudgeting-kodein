@@ -255,6 +255,30 @@ export function RequestDetailPage() {
         </div>
       )}
 
+      {req.status === 'draft' &&
+        (req.kind === 'reimbursement' || req.kind === 'funding') &&
+        req.attachments.length === 0 && (
+          <section className="rounded-xl border border-amber-300 bg-amber-50/50 p-4 space-y-3">
+            <h2 className="text-sm font-semibold text-[#172D36]">
+              Lampiran Pendukung Wajib Sebelum Mengirim
+            </h2>
+            <AttachmentUploader
+              category={req.kind === 'reimbursement' ? 'receipt_note' : 'rab'}
+              requestId={req.id}
+              label={
+                req.kind === 'reimbursement'
+                  ? 'Unggah Struk / Nota (wajib)'
+                  : 'Unggah Invoice / Tagihan (wajib)'
+              }
+              uploaded={[]}
+              onUploaded={() => {
+                setFeedback('Lampiran berhasil diunggah. Anda dapat mengirim pengajuan sekarang.');
+                void qc.invalidateQueries({ queryKey: ['request', id] });
+              }}
+            />
+          </section>
+        )}
+
       {req.status === 'revision' && (
         <section className="rounded-xl border border-amber-300 bg-amber-50/50 p-4 space-y-3">
           <h2 className="text-sm font-semibold text-[#172D36]">Revisi & Kirim Ulang</h2>

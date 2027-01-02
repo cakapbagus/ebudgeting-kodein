@@ -538,15 +538,30 @@ export function RequestsPage() {
 
         <AttachmentUploader
           category={kind === 'reimbursement' ? 'receipt_note' : 'rab'}
-          label="Lampiran pendukung (RAB / Invoice / Struk)"
+          label={
+            kind === 'reimbursement'
+              ? 'Lampiran pendukung — Struk / Nota (wajib)'
+              : kind === 'funding'
+                ? 'Lampiran pendukung — Invoice / Tagihan (wajib)'
+                : 'Lampiran pendukung (RAB / Invoice / Struk)'
+          }
           uploaded={uploaded}
           onUploaded={(item) => setUploaded((prev) => [...prev, item])}
         />
+        {(kind === 'reimbursement' || kind === 'funding') && uploaded.length === 0 && (
+          <p className="text-xs text-amber-800">
+            Wajib unggah minimal 1 lampiran pendukung sebelum mengirim pengajuan (draf tetap bisa disimpan).
+          </p>
+        )}
 
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            disabled={!title.trim() || createMutation.isPending}
+            disabled={
+              !title.trim() ||
+              createMutation.isPending ||
+              ((kind === 'reimbursement' || kind === 'funding') && uploaded.length === 0)
+            }
             onClick={() => createMutation.mutate(true)}
             className="min-h-11 rounded-lg bg-[#00645C] px-4 text-sm font-medium text-white hover:bg-[#004D47] disabled:opacity-50"
           >
